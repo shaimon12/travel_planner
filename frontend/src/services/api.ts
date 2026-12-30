@@ -12,7 +12,13 @@ import {
 function resolveApiBaseUrl(): string {
   const rawEnvUrl = (import.meta.env.VITE_API_URL || '').trim();
   if (!rawEnvUrl) {
-    return import.meta.env.DEV ? 'http://localhost:8000/api' : '/api';
+    if (import.meta.env.DEV) {
+      return 'http://localhost:8000/api';
+    }
+    console.warn(
+      '[Dayfold] VITE_API_URL is not set in this production build; falling back to same-origin "/api".'
+    );
+    return '/api';
   }
 
   // Strip any trailing slashes so URL joins never produce double slashes (e.g. //api/trips)
@@ -27,7 +33,7 @@ const apiClient = axios.create({
   headers: {
     'Content-Type': 'application/json',
   },
-  timeout: 90000, // accommodate multi-agent LLM reasoning and automatic retries
+  timeout: 90000,
 });
 
 /**
@@ -91,27 +97,12 @@ export function extractApiErrorMessage(error: unknown, fallback: string): string
   return fallback;
 }
 
-// Axios Request Interceptor: Attach JWT Bearer Token & BYOK Custom Headers
+// Axios Request Interceptor: Attach JWT Bearer Token
 apiClient.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem('travel_planner_token');
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
-    }
-
-    // BYOK (Bring Your Own Key) Custom LLM Overrides
-    const customApiKey = localStorage.getItem('customApiKey');
-    const customBaseUrl = localStorage.getItem('customBaseUrl');
-    const customModel = localStorage.getItem('customModel');
-
-    if (customApiKey && customApiKey.trim()) {
-      config.headers['X-API-Key'] = customApiKey.trim();
-    }
-    if (customBaseUrl && customBaseUrl.trim()) {
-      config.headers['X-Base-URL'] = customBaseUrl.trim();
-    }
-    if (customModel && customModel.trim()) {
-      config.headers['X-Model-Name'] = customModel.trim();
     }
 
     return config;
@@ -185,7 +176,7 @@ export const apiService = {
   },
 
   /**
-   * Creates new trip session, triggering LangGraph 3-node agent workflow.
+   * Creates a new trip session.
    */
   async createTrip(data: TripCreateInput): Promise<TripDetail> {
     const response = await apiClient.post<TripDetail>('/trips', data);
@@ -193,7 +184,7 @@ export const apiService = {
   },
 
   /**
-   * Sends user follow-up query to LangGraph conversational agent.
+   * Sends a user follow-up message for a trip session.
    */
   async sendMessage(tripId: string, message: string): Promise<ChatResponsePayload> {
     const response = await apiClient.post<ChatResponsePayload>(`/trips/${tripId}/chat`, {

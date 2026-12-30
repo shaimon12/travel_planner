@@ -49,7 +49,7 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
         </div>
         <h2 className="text-2xl font-bold text-slate-900 dark:text-white">Tourism Trends: {destination}</h2>
         <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-          Predictive metrics and tourism demographics powered by OpenRouter Free & LangGraph.
+          Destination overview, seasonal trends, and traveler demographics.
         </p>
       </div>
 
@@ -168,7 +168,7 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
       {/* Info notice */}
       <div className="p-3 rounded-xl bg-white dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800/80 flex items-center space-x-2 text-[11px] text-slate-600 dark:text-slate-400 shadow-sm">
         <Info className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-        <span>Metrics generated automatically by LangGraph Tourism Analytics Node (Node 3).</span>
+        <span>Destination overview metrics summarize seasonal travel patterns and visitor insights.</span>
       </div>
     </div>
   );

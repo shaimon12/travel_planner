@@ -46,9 +46,17 @@ def register(user_in: UserCreate, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(new_user)
 
-    # Claim guest trip if guest_trip_id was provided
+    # Claim guest trip if guest_trip_id refers to an unclaimed guest trip
     if user_in.guest_trip_id:
-        guest_trip = db.query(TripSession).filter(TripSession.id == user_in.guest_trip_id).first()
+        guest_trip = (
+            db.query(TripSession)
+            .filter(
+                TripSession.id == user_in.guest_trip_id,
+                TripSession.is_guest == True,
+                TripSession.user_id.is_(None),
+            )
+            .first()
+        )
         if guest_trip:
             guest_trip.user_id = new_user.id
             guest_trip.is_guest = False

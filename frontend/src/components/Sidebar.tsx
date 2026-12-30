@@ -5,16 +5,13 @@ import {
   Compass,
   Sparkles,
   ChevronRight,
-  ExternalLink,
   Loader2,
   MapPin,
   Plane,
-  Settings,
   Sun,
   Moon,
 } from 'lucide-react';
 import { TripSession, TripCreateInput } from '../types';
-import { SettingsModal } from './SettingsModal';
 import { extractApiErrorMessage } from '../services/api';
 
 interface SidebarProps {
@@ -59,7 +56,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleTheme,
 }) => {
   const [showForm, setShowForm] = useState(trips.length === 0);
-  const [showSettingsModal, setShowSettingsModal] = useState(false);
 
   // Fallback theme handling if not provided by parent
   const [internalDark, setInternalDark] = useState<boolean>(() => {
@@ -461,48 +457,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      {/* Developer Footer */}
-      <div className="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-950/60 text-[11px] text-slate-600 dark:text-slate-400 flex items-center justify-between">
-        <div>
-          <span className="text-slate-800 dark:text-slate-300 font-medium">Shaimon Rahman</span>
-          <span className="block text-[10px] text-slate-500">OpenRouter Free & LangGraph</span>
-        </div>
-        <div className="flex items-center space-x-1.5">
+      {/* Footer */}
+      <div className="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-950/60 text-[11px] text-slate-600 dark:text-slate-400 space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <span className="text-slate-800 dark:text-slate-200 font-semibold">Dayfold</span>
+            <a
+              href="mailto:support@travel-planner-ai.com"
+              className="block text-[10px] text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400 truncate transition"
+            >
+              support@travel-planner-ai.com
+            </a>
+          </div>
           <button
             onClick={handleToggleTheme}
-            className="p-1 rounded bg-white hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 border border-slate-200 dark:border-slate-700/60 transition shadow-xs"
+            className="p-1.5 rounded bg-white hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 border border-slate-200 dark:border-slate-700/60 transition shadow-xs shrink-0"
             title={effectiveIsDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
             aria-label="Toggle light and dark theme"
           >
             {effectiveIsDark ? (
-              <Sun className="h-3 w-3 text-amber-400" />
+              <Sun className="h-3.5 w-3.5 text-amber-400" />
             ) : (
-              <Moon className="h-3 w-3 text-indigo-600" />
+              <Moon className="h-3.5 w-3.5 text-indigo-600" />
             )}
           </button>
-          <button
-            onClick={() => setShowSettingsModal(true)}
-            className="p-1 rounded bg-white hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200 border border-slate-200 dark:border-slate-700/60 transition shadow-xs"
-            title="Advanced / Developer Settings (BYOK)"
-          >
-            <Settings className="h-3 w-3" />
-          </button>
-          <a
-            href="https://www.linkedin.com/in/shaimonrahman"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center space-x-1 px-2 py-1 rounded bg-white hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 text-[10px] border border-slate-200 dark:border-slate-700/60 transition shadow-xs"
-          >
-            <span>LinkedIn</span>
-            <ExternalLink className="h-3 w-3" />
-          </a>
         </div>
+        <p className="text-[10px] text-slate-500 dark:text-slate-500 leading-snug">
+          Weather by Open-Meteo (CC BY 4.0) · Maps © OpenStreetMap (ODbL)
+        </p>
       </div>
-
-      <SettingsModal
-        isOpen={showSettingsModal}
-        onClose={() => setShowSettingsModal(false)}
-      />
     </aside>
   );
 };

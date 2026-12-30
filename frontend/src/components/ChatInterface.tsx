@@ -74,7 +74,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
             </div>
             <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-1">Your AI Travel Concierge</h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mb-6">
-              Powered by OpenRouter Free Auto-Router, Open-Meteo, and LangGraph multi-agent orchestration. Fill in your trip details to generate an itinerary!
+              Weather-aware, deterministic itinerary planning. Fill in your trip details to generate an itinerary!
             </p>
           </div>
         ) : (

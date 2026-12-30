@@ -1,3 +1,4 @@
+import os
 from datetime import datetime, timedelta
 from typing import Optional, Any, Union
 import jwt
@@ -8,6 +9,25 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import get_db
 from app.models.user import User
+
+MIN_SECRET_KEY_LENGTH = 32
+DEV_FALLBACK_SECRET_KEY = "dev-only-insecure-secret-key-do-not-use-in-production"
+
+
+def _get_secret_key() -> str:
+    """Returns a validated JWT signing key; fails fast in non-debug mode if missing or too short."""
+    secret_key = (settings.SECRET_KEY or os.getenv("SECRET_KEY", "")).strip()
+    if len(secret_key) >= MIN_SECRET_KEY_LENGTH:
+        return secret_key
+    if settings.DEBUG:
+        return DEV_FALLBACK_SECRET_KEY
+    raise RuntimeError(
+        f"SECRET_KEY must be set and at least {MIN_SECRET_KEY_LENGTH} characters long when DEBUG is False."
+    )
+
+
+# Fail fast on startup/import if SECRET_KEY is invalid in production mode
+_get_secret_key()
 
 # HTTP Bearer scheme for token extraction
 security_bearer = HTTPBearer(auto_error=False)
@@ -32,6 +52,7 @@ except Exception:
         salt = bcrypt.gensalt()
         return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
 
+
 def create_access_token(subject: Union[str, Any], expires_delta: Optional[timedelta] = None) -> str:
     """Creates a signed JWT access token."""
     if expires_delta:
@@ -44,18 +65,20 @@ def create_access_token(subject: Union[str, Any], expires_delta: Optional[timede
         "sub": str(subject),
         "iat": datetime.utcnow()
     }
-    secret_key = settings.SECRET_KEY or os.getenv("SECRET_KEY", "")
+    secret_key = _get_secret_key()
     encoded_jwt = jwt.encode(to_encode, secret_key, algorithm=settings.ALGORITHM)
     return encoded_jwt
+
 
 def decode_access_token(token: str) -> Optional[dict]:
     """Decodes and validates a JWT token."""
     try:
-        secret_key = settings.SECRET_KEY or os.getenv("SECRET_KEY", "")
+        secret_key = _get_secret_key()
         payload = jwt.decode(token, secret_key, algorithms=[settings.ALGORITHM])
         return payload
     except (jwt.PyJWTError, Exception):
         return None
+
 
 def get_current_user(
     auth: Optional[HTTPAuthorizationCredentials] = Depends(security_bearer),
@@ -88,6 +111,7 @@ def get_current_user(
 
     return user
 
+
 def get_current_user_optional(
     auth: Optional[HTTPAuthorizationCredentials] = Depends(security_bearer),
     db: Session = Depends(get_db)
@@ -108,4 +132,3 @@ def get_current_user_optional(
         return None
 
     return db.query(User).filter(User.id == user_id).first()
-

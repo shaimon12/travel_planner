@@ -1,39 +1,29 @@
-# AI Travel Planner Pro — Backend API
+# Dayfold — Backend API
 
-Modern, scalable FastAPI backend for the AI Travel Planner SaaS platform.
+FastAPI backend for **Dayfold**, a deterministic, weather-aware travel planner.
 
 ## Architecture
 - **Framework**: FastAPI (Python 3.11+)
-- **ORM / Persistence**: SQLAlchemy 2.0 with PostgreSQL (and zero-config SQLite local development fallback)
-- **AI Orchestration**: LangGraph & Google Gemini (`gemini-2.5-flash`)
-- **External Services**: Open-Meteo Weather API & Geocoding
+- **ORM / Persistence**: SQLAlchemy 2.0 + Alembic with PostgreSQL (Neon Free compatible, extension-free) and SQLite for local development/testing
+- **Planning Engine**: Deterministic spatial clustering, route ordering, and weather-aware day scheduling
+- **External Services**: Open-Meteo Weather API & OpenStreetMap / Overpass POI data
 
 ## Project Structure
 ```
 backend/
+├── alembic/                 # Database migrations
 ├── app/
 │   ├── main.py              # Application entrypoint & CORS configuration
-│   ├── core/                # Settings & database engine/session lifecycle
-│   │   ├── config.py
-│   │   └── database.py
-│   ├── models/              # SQLAlchemy database entities
-│   │   ├── user.py          # User management
-│   │   ├── trip.py          # TripSession (replaces Streamlit session_state)
-│   │   ├── message.py       # Chat message history
-│   │   └── analytics.py     # Destination tourism analytics
+│   ├── core/                # Settings, security, & database session lifecycle
+│   ├── models/              # SQLAlchemy 2.0 database entities
 │   ├── schemas/             # Pydantic validation & response schemas
-│   │   ├── user.py
-│   │   ├── trip.py
-│   │   ├── message.py
-│   │   └── analytics.py
-│   ├── routers/             # FastAPI REST endpoints
-│   │   ├── health.py        # System health & DB check
-│   │   └── trips.py         # Trip session & chat endpoints
-│   └── services/            # External integrations & Agent workflows
-│       ├── weather.py       # Open-Meteo weather integration
-│       ├── validator.py     # Destination cleaning & validation
-│       └── agent.py         # Multi-agent workflow orchestrator
-├── requirements.txt         # Production & development dependencies
+│   ├── routers/             # FastAPI REST endpoints (health, auth, trips)
+│   └── services/            # Weather integration & deterministic planning services
+├── data/seed/               # Committed deterministic city POI seed snapshots
+├── scripts/                 # Seeding and maintenance utilities
+├── tests/                   # Pytest suite
+├── requirements.txt         # Production dependencies
+├── requirements-dev.txt     # Development & testing dependencies
 └── .env.example             # Environment variable template
 ```
 
@@ -47,18 +37,17 @@ source .venv/bin/activate
 
 2. Install dependencies:
 ```bash
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 ```
 
 3. Set up environment variables:
 ```bash
 cp .env.example .env
-# Edit .env and supply OPENROUTER_API_KEY (supports OpenRouter openrouter/free zero-cost auto-routing)
+# Edit .env and configure DATABASE_URL and JWT_SECRET_KEY
 ```
 
 4. Run the server:
 ```bash
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
-Interactive Swagger docs available at `http://localhost:8000/docs`.
-
+Interactive Swagger docs are available at `http://localhost:8000/docs`.

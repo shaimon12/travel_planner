@@ -18,7 +18,7 @@ if db_url.startswith("sqlite"):
     )
 else:
     # pool_pre_ping + pool_recycle=300 ensures SQLAlchemy automatically recovers
-    # when serverless Postgres (e.g. Neon) scales to zero after 5 minutes of inactivity
+    # from idle database connection drops
     engine = create_engine(
         db_url,
         pool_pre_ping=True,

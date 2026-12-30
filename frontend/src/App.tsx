@@ -205,10 +205,10 @@ export const App: React.FC = () => {
         };
       });
     } catch (err: unknown) {
-      console.error('Error sending message to LangGraph agent:', err);
+      console.error('Error sending trip message:', err);
       const detailMessage = extractApiErrorMessage(
         err,
-        'Network or API Error. Please verify backend service and OPENROUTER_API_KEY configuration.'
+        'Unable to reach the service right now. Please try again shortly, or contact support@travel-planner-ai.com if the issue persists.'
       );
       const errorMsg: Message = {
         id: `err-${Date.now()}`,
