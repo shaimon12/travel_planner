@@ -16,6 +16,11 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
 
+    # Optional Fast Free-Tier Provider (Groq) — tried first when configured, with OpenRouter failover
+    GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
+    GROQ_BASE_URL: str = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
+    GROQ_MODEL: str = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+
     # LLM Settings (OpenRouter Auto-Routing Free Endpoint / OpenAI SDK)
     OPENROUTER_API_KEY: str = (
         os.getenv("OPENROUTER_API_KEY", "")

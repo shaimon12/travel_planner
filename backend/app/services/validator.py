@@ -23,7 +23,11 @@ def validate_destination(user_input: str) -> Optional[str]:
     Output ONLY the corrected name. No other text.
     """
 
-    response = invoke_llm(prompt, temperature=0.0)
+    try:
+        response = invoke_llm(prompt, temperature=0.0, timeout=10.0)
+    except Exception:
+        # Never block or fail trip creation if destination spell-check times out or fails
+        return cleaned_input.title()
 
     if not response or "⚠️" in response or "error" in response.lower():
         # Fall back to capitalized input if LLM call unavailable or encounters error
