@@ -20,7 +20,8 @@ class Settings(BaseSettings):
     # Optional Fast Free-Tier Provider (Groq) — tried first when configured, with OpenRouter failover
     GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
     GROQ_BASE_URL: str = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
-    GROQ_MODEL: str = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    GROQ_MODEL: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+    GROQ_ANALYTICS_MODEL: str = os.getenv("GROQ_ANALYTICS_MODEL", "openai/gpt-oss-20b")
 
     # LLM Settings (OpenRouter Auto-Routing Free Endpoint / OpenAI SDK)
     OPENROUTER_API_KEY: str = (

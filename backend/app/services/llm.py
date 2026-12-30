@@ -1,6 +1,7 @@
 import os
 import json
 import re
+import time
 import hashlib
 import logging
 from typing import List, Dict, Any, Optional
@@ -10,9 +11,13 @@ from app.core.config import settings
 logger = logging.getLogger("services.llm")
 
 DEFAULT_LLM_TIMEOUT = 25.0
+GROQ_PRIMARY_TIMEOUT = 15.0
 ANALYTICS_LLM_TIMEOUT = 10.0
 DEFAULT_GROQ_BASE_URL = "https://api.groq.com/openai/v1"
-DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+DEFAULT_GROQ_ANALYTICS_MODEL = "openai/gpt-oss-20b"
+DEFAULT_GROQ_MAX_COMPLETION_TOKENS = 4096
+ANALYTICS_GROQ_MAX_COMPLETION_TOKENS = 1024
 MAX_RETRIES_PER_PROVIDER = 1  # 1 retry = max 2 attempts per provider
 
 
@@ -70,11 +75,20 @@ def get_groq_base_url() -> str:
 
 
 def get_groq_model_name() -> str:
-    """Resolves Groq model name, defaulting to 'llama-3.3-70b-versatile'."""
+    """Resolves Groq model name, defaulting to 'openai/gpt-oss-120b'."""
     return (
         getattr(settings, "GROQ_MODEL", "")
         or os.getenv("GROQ_MODEL", "")
         or DEFAULT_GROQ_MODEL
+    ).strip()
+
+
+def get_groq_analytics_model_name() -> str:
+    """Resolves fast Groq model for analytics JSON generation, defaulting to 'openai/gpt-oss-20b'."""
+    return (
+        getattr(settings, "GROQ_ANALYTICS_MODEL", "")
+        or os.getenv("GROQ_ANALYTICS_MODEL", "")
+        or DEFAULT_GROQ_ANALYTICS_MODEL
     ).strip()
 
 
@@ -127,10 +141,49 @@ def get_groq_client(timeout: float = DEFAULT_LLM_TIMEOUT):
         return None
 
 
+def _is_groq_gpt_oss_model(provider_name: str, target_model: str, target_base_url: str) -> bool:
+    """Returns True strictly for Groq calls targeting openai/gpt-oss-* models (never OpenRouter)."""
+    base_lower = (target_base_url or "").lower()
+    if provider_name == "openrouter" or "openrouter.ai" in base_lower:
+        return False
+    is_groq = provider_name == "groq" or "api.groq.com" in base_lower
+    return is_groq and (target_model or "").strip().lower().startswith("openai/gpt-oss-")
+
+
+def _build_completion_kwargs(
+    provider_name: str,
+    target_model: str,
+    target_base_url: str,
+    messages: List[Dict[str, str]],
+    temperature: float,
+    timeout: float,
+    groq_max_completion_tokens: int = DEFAULT_GROQ_MAX_COMPLETION_TOKENS,
+) -> Dict[str, Any]:
+    """
+    Builds OpenAI-compatible chat.completions.create() kwargs.
+    For Groq openai/gpt-oss-* calls ONLY, passes reasoning_effort="low" and an explicit
+    max_completion_tokens budget via extra_body so reasoning stays fast under Groq's 8K TPM
+    free-tier cap without starving JSON or markdown output. Leaves reasoning_format unset.
+    """
+    kwargs: Dict[str, Any] = {
+        "model": target_model,
+        "messages": messages,
+        "temperature": temperature,
+        "timeout": timeout,
+    }
+    if _is_groq_gpt_oss_model(provider_name, target_model, target_base_url):
+        kwargs["extra_body"] = {
+            "reasoning_effort": "low",
+            "max_completion_tokens": groq_max_completion_tokens,
+        }
+    return kwargs
+
+
 def _build_provider_targets(
     custom_key: str,
     effective_base_url: str,
     model_name: str,
+    groq_model_override: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """
     Resolves ordered list of provider targets for a completion request.
@@ -157,7 +210,7 @@ def _build_provider_targets(
                 "name": "groq",
                 "api_key": groq_key,
                 "base_url": get_groq_base_url(),
-                "model": get_groq_model_name(),
+                "model": (groq_model_override or "").strip() or get_groq_model_name(),
                 "headers": None,
             }
         )
@@ -203,40 +256,88 @@ def _format_messages(
     return messages
 
 
-def _classify_provider_error(err_msg: str, model_name: str, base_url: str) -> tuple[int, str, bool]:
+def _classify_provider_error(
+    error: Any,
+    model_name: str,
+    base_url: str,
+    has_fallback: bool = False,
+) -> tuple[int, str, bool]:
     """
-    Classifies an upstream LLM exception into (http_status, user_detail, should_retry_same_provider).
-    Rate limits, auth errors, and 404s do not benefit from retrying the same provider.
+    Classifies an upstream LLM exception (or error string) into
+    (http_status, user_detail, should_retry_same_provider).
+    HTTP 400/401/403/404/413/429 never benefit from retrying the same provider.
+    Timeouts and transient errors also fail over immediately when a fallback provider exists.
     """
+    err_msg = str(error)
     lower = err_msg.lower()
-    if "429" in err_msg or "rate" in lower or "quota" in lower:
+    exc_status = getattr(error, "status_code", None)
+    exc_type = type(error).__name__ if not isinstance(error, str) else ""
+
+    if exc_status == 429 or "429" in err_msg or "rate" in lower or "quota" in lower:
         return (
             429,
             "AI provider rate limit exceeded. Please retry in a moment or provide your own API key via Settings.",
             False,
         )
-    if "401" in err_msg or "auth" in lower or "invalid api key" in lower:
+    if (
+        exc_status == 413
+        or "413" in err_msg
+        or "request too large" in lower
+        or "tokens per minute" in lower
+    ):
+        return (
+            429,
+            "AI provider token or request size limit exceeded. Please retry in a moment.",
+            False,
+        )
+    if (
+        exc_status in (401, 403)
+        or "401" in err_msg
+        or "403" in err_msg
+        or "auth" in lower
+        or "invalid api key" in lower
+    ):
         return (
             502,
             "Authentication Error: The provided API key was rejected by the AI provider.",
             False,
         )
-    if "404" in err_msg or "not found" in lower:
+    if (
+        exc_status == 404
+        or "404" in err_msg
+        or "not found" in lower
+        or "model_not_found" in lower
+    ):
         return (
             404,
             f"Model Not Found (404): The model '{model_name}' was not found on '{base_url}'.",
             False,
         )
-    if "timeout" in lower or "timed out" in lower:
+    if (
+        exc_status == 400
+        or "model_decommissioned" in lower
+        or "decommissioned" in lower
+        or "deprecated" in lower
+    ):
+        return (
+            502,
+            f"AI provider rejected model '{model_name}': {err_msg}",
+            False,
+        )
+    if (
+        exc_type in ("APITimeoutError", "ReadTimeout", "ConnectTimeout", "TimeoutError")
+        or "timeout" in lower
+        or "timed out" in lower
+    ):
         return (
             502,
             f"AI provider timed out while generating response (model='{model_name}'). Please try again.",
-            True,
+            not has_fallback,
         )
     return (
         502,
         f"AI Service Error: {err_msg}",
-        True,
+        not has_fallback,
     )
 
 
@@ -333,24 +434,30 @@ def invoke_llm(
         target_model = target["model"]
         target_base_url = target["base_url"]
         has_fallback = idx < len(targets) - 1
+        provider_timeout = (
+            min(timeout, GROQ_PRIMARY_TIMEOUT)
+            if (provider_name == "groq" and has_fallback)
+            else timeout
+        )
+        provider_max_attempts = 1 if has_fallback else max_attempts
 
         # Zero-trust logging: never log API keys
         logger.info(
             f"Invoking LLM via provider='{provider_name}' "
-            f"(model='{target_model}', base_url='{target_base_url}', timeout={timeout}s)"
+            f"(model='{target_model}', base_url='{target_base_url}', timeout={provider_timeout}s)"
         )
 
         try:
             if provider_name == "openrouter":
-                client = get_openai_client(timeout=timeout)
+                client = get_openai_client(timeout=provider_timeout)
             elif provider_name == "groq":
-                client = get_groq_client(timeout=timeout)
+                client = get_groq_client(timeout=provider_timeout)
             else:
                 client = OpenAI(
                     api_key=target["api_key"],
                     base_url=target_base_url,
                     default_headers=target["headers"],
-                    timeout=timeout,
+                    timeout=provider_timeout,
                     max_retries=0,
                 )
             if not client:
@@ -364,24 +471,28 @@ def invoke_llm(
                 continue
             raise HTTPException(status_code=502, detail=last_detail)
 
-        for attempt in range(max_attempts):
+        completion_kwargs = _build_completion_kwargs(
+            provider_name=provider_name,
+            target_model=target_model,
+            target_base_url=target_base_url,
+            messages=messages,
+            temperature=temperature,
+            timeout=provider_timeout,
+        )
+
+        for attempt in range(provider_max_attempts):
             try:
-                response = client.chat.completions.create(
-                    model=target_model,
-                    messages=messages,
-                    temperature=temperature,
-                    timeout=timeout,
-                )
+                response = client.chat.completions.create(**completion_kwargs)
             except Exception as e:
                 err_msg = str(e)
                 status_code, detail_msg, should_retry = _classify_provider_error(
-                    err_msg, target_model, target_base_url
+                    e, target_model, target_base_url, has_fallback=has_fallback
                 )
                 last_status = status_code
                 last_detail = detail_msg
                 logger.error(
                     f"LLM call failed on provider='{provider_name}' "
-                    f"(attempt {attempt + 1}/{max_attempts}, status={status_code}): {err_msg}"
+                    f"(attempt {attempt + 1}/{provider_max_attempts}, status={status_code}): {err_msg}"
                 )
                 if not should_retry:
                     break
@@ -399,7 +510,7 @@ def invoke_llm(
             last_finish_reason = finish_reason
 
             logger.info(
-                f"LLM completion response (provider='{provider_name}', attempt {attempt + 1}/{max_attempts}): "
+                f"LLM completion response (provider='{provider_name}', attempt {attempt + 1}/{provider_max_attempts}): "
                 f"model='{served_model}', finish_reason='{finish_reason}', "
                 f"content_length={len(raw_content) if raw_content else 0}"
             )
@@ -408,15 +519,17 @@ def invoke_llm(
                 return raw_content.strip()
 
             logger.warning(
-                f"Empty LLM completion received (provider='{provider_name}', attempt {attempt + 1}/{max_attempts}): "
+                f"Empty LLM completion received (provider='{provider_name}', attempt {attempt + 1}/{provider_max_attempts}): "
                 f"model='{served_model}', finish_reason='{finish_reason}'"
             )
             last_status = 502
             last_detail = (
-                f"AI provider '{provider_name}' returned an empty response after {max_attempts} attempts "
+                f"AI provider '{provider_name}' returned an empty response after {provider_max_attempts} attempt(s) "
                 f"(model='{last_served_model}', finish_reason='{last_finish_reason}'). "
                 "Please try again in a moment."
             )
+            if has_fallback:
+                break
 
         if has_fallback:
             logger.warning(
@@ -472,37 +585,47 @@ async def invoke_llm_async(
         target_model = target["model"]
         target_base_url = target["base_url"]
         has_fallback = idx < len(targets) - 1
+        provider_timeout = (
+            min(timeout, GROQ_PRIMARY_TIMEOUT)
+            if (provider_name == "groq" and has_fallback)
+            else timeout
+        )
+        provider_max_attempts = 1 if has_fallback else max_attempts
 
         logger.info(
             f"Invoking LLM (async) via provider='{provider_name}' "
-            f"(model='{target_model}', base_url='{target_base_url}', timeout={timeout}s)"
+            f"(model='{target_model}', base_url='{target_base_url}', timeout={provider_timeout}s)"
+        )
+
+        completion_kwargs = _build_completion_kwargs(
+            provider_name=provider_name,
+            target_model=target_model,
+            target_base_url=target_base_url,
+            messages=messages,
+            temperature=temperature,
+            timeout=provider_timeout,
         )
 
         async with AsyncClient(
             api_key=target["api_key"],
             base_url=target_base_url,
             default_headers=target["headers"],
-            timeout=timeout,
+            timeout=provider_timeout,
             max_retries=0,
         ) as async_client:
-            for attempt in range(max_attempts):
+            for attempt in range(provider_max_attempts):
                 try:
-                    response = await async_client.chat.completions.create(
-                        model=target_model,
-                        messages=messages,
-                        temperature=temperature,
-                        timeout=timeout,
-                    )
+                    response = await async_client.chat.completions.create(**completion_kwargs)
                 except Exception as e:
                     err_msg = str(e)
                     status_code, detail_msg, should_retry = _classify_provider_error(
-                        err_msg, target_model, target_base_url
+                        e, target_model, target_base_url, has_fallback=has_fallback
                     )
                     last_status = status_code
                     last_detail = detail_msg
                     logger.error(
                         f"Async LLM call failed on provider='{provider_name}' "
-                        f"(attempt {attempt + 1}/{max_attempts}, status={status_code}): {err_msg}"
+                        f"(attempt {attempt + 1}/{provider_max_attempts}, status={status_code}): {err_msg}"
                     )
                     if not should_retry:
                         break
@@ -520,7 +643,7 @@ async def invoke_llm_async(
                 last_finish_reason = finish_reason
 
                 logger.info(
-                    f"Async LLM completion response (provider='{provider_name}', attempt {attempt + 1}/{max_attempts}): "
+                    f"Async LLM completion response (provider='{provider_name}', attempt {attempt + 1}/{provider_max_attempts}): "
                     f"model='{served_model}', finish_reason='{finish_reason}', "
                     f"content_length={len(raw_content) if raw_content else 0}"
                 )
@@ -529,15 +652,17 @@ async def invoke_llm_async(
                     return raw_content.strip()
 
                 logger.warning(
-                    f"Empty async LLM completion received (provider='{provider_name}', attempt {attempt + 1}/{max_attempts}): "
+                    f"Empty async LLM completion received (provider='{provider_name}', attempt {attempt + 1}/{provider_max_attempts}): "
                     f"model='{served_model}', finish_reason='{finish_reason}'"
                 )
                 last_status = 502
                 last_detail = (
-                    f"AI provider '{provider_name}' returned an empty response after {max_attempts} attempts "
+                    f"AI provider '{provider_name}' returned an empty response after {provider_max_attempts} attempt(s) "
                     f"(model='{last_served_model}', finish_reason='{last_finish_reason}'). "
                     "Please try again in a moment."
                 )
+                if has_fallback:
+                    break
 
         if has_fallback:
             logger.warning(
@@ -577,32 +702,13 @@ def get_destination_analytics(
     except ImportError:
         return fallback_data
 
-    targets = _build_provider_targets(custom_key, effective_base_url, model_name)
+    targets = _build_provider_targets(
+        custom_key,
+        effective_base_url,
+        model_name,
+        groq_model_override=get_groq_analytics_model_name(),
+    )
     if not targets:
-        return fallback_data
-
-    # Use only the fastest/primary target for analytics with a strict short timeout
-    target = targets[0]
-    provider_name = target["name"]
-    target_model = target["model"]
-    target_base_url = target["base_url"]
-
-    try:
-        if provider_name == "openrouter":
-            client = get_openai_client(timeout=timeout)
-        elif provider_name == "groq":
-            client = get_groq_client(timeout=timeout)
-        else:
-            client = OpenAI(
-                api_key=target["api_key"],
-                base_url=target_base_url,
-                default_headers=target["headers"],
-                timeout=timeout,
-                max_retries=0,
-            )
-        if not client:
-            return fallback_data
-    except Exception:
         return fallback_data
 
     messages = [
@@ -620,39 +726,90 @@ def get_destination_analytics(
     ]
 
     raw_response = ""
-    try:
-        response = client.chat.completions.create(
-            model=target_model,
-            messages=messages,
-            temperature=0.2,
-            timeout=timeout,
-        )
-        served_model = getattr(response, "model", None) or target_model
-        first_choice = response.choices[0] if (response.choices and len(response.choices) > 0) else None
-        finish_reason = getattr(first_choice, "finish_reason", None) if first_choice else None
-        raw_content = (
-            first_choice.message.content
-            if (first_choice and getattr(first_choice, "message", None))
-            else None
-        )
-        logger.info(
-            f"Analytics LLM response (provider='{provider_name}', timeout={timeout}s): "
-            f"model='{served_model}', finish_reason='{finish_reason}', "
-            f"content_length={len(raw_content) if raw_content else 0}"
-        )
-        if raw_content is not None and raw_content.strip():
-            raw_response = raw_content.strip()
-        else:
+    deadline = time.monotonic() + timeout
+
+    for idx, target in enumerate(targets):
+        remaining = deadline - time.monotonic()
+        if remaining < 1.5:
             logger.warning(
-                f"Empty analytics LLM completion from provider='{provider_name}' "
-                f"(model='{served_model}', finish_reason='{finish_reason}'); using heuristic fallback."
+                f"Analytics timeout budget ({timeout}s) exhausted before trying provider='{target['name']}'; "
+                "falling back to heuristic analytics."
             )
             return fallback_data
-    except Exception as e:
-        logger.warning(
-            f"Analytics completion failed or timed out after {timeout}s on provider='{provider_name}' ({e}); "
-            "falling back to heuristic analytics."
+
+        provider_name = target["name"]
+        target_model = target["model"]
+        target_base_url = target["base_url"]
+        has_fallback = idx < len(targets) - 1
+
+        try:
+            if provider_name == "openrouter":
+                client = get_openai_client(timeout=remaining)
+            elif provider_name == "groq":
+                client = get_groq_client(timeout=remaining)
+            else:
+                client = OpenAI(
+                    api_key=target["api_key"],
+                    base_url=target_base_url,
+                    default_headers=target["headers"],
+                    timeout=remaining,
+                    max_retries=0,
+                )
+            if not client:
+                if has_fallback:
+                    continue
+                return fallback_data
+        except Exception:
+            if has_fallback:
+                continue
+            return fallback_data
+
+        completion_kwargs = _build_completion_kwargs(
+            provider_name=provider_name,
+            target_model=target_model,
+            target_base_url=target_base_url,
+            messages=messages,
+            temperature=0.2,
+            timeout=remaining,
+            groq_max_completion_tokens=ANALYTICS_GROQ_MAX_COMPLETION_TOKENS,
         )
+
+        try:
+            response = client.chat.completions.create(**completion_kwargs)
+            served_model = getattr(response, "model", None) or target_model
+            first_choice = response.choices[0] if (response.choices and len(response.choices) > 0) else None
+            finish_reason = getattr(first_choice, "finish_reason", None) if first_choice else None
+            raw_content = (
+                first_choice.message.content
+                if (first_choice and getattr(first_choice, "message", None))
+                else None
+            )
+            logger.info(
+                f"Analytics LLM response (provider='{provider_name}', timeout={remaining:.1f}s): "
+                f"model='{served_model}', finish_reason='{finish_reason}', "
+                f"content_length={len(raw_content) if raw_content else 0}"
+            )
+            if raw_content is not None and raw_content.strip():
+                raw_response = raw_content.strip()
+                break
+            logger.warning(
+                f"Empty analytics LLM completion from provider='{provider_name}' "
+                f"(model='{served_model}', finish_reason='{finish_reason}')."
+            )
+        except Exception as e:
+            logger.warning(
+                f"Analytics completion failed or timed out on provider='{provider_name}' "
+                f"(model='{target_model}'): {e}"
+            )
+
+        if has_fallback:
+            logger.warning(
+                f"Analytics provider '{provider_name}' failed; attempting failover to '{targets[idx + 1]['name']}' "
+                "within remaining timeout budget."
+            )
+
+    if not raw_response:
+        logger.warning("All analytics providers failed or returned empty; using heuristic fallback.")
         return fallback_data
 
     # Markdown and code-fence regex cleaning
