@@ -1,36 +1,61 @@
-import os
-from sqlalchemy import create_engine
+import logging
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 from app.core.config import settings
 
-db_url = settings.DATABASE_URL.strip()
-# Automatically normalize legacy postgres:// URLs to postgresql:// for SQLAlchemy 2.0+
-if db_url.startswith("postgres://"):
-    db_url = db_url.replace("postgres://", "postgresql://", 1)
+logger = logging.getLogger(__name__)
 
-# SQLite-specific or PostgreSQL-specific engine configuration
-if db_url.startswith("sqlite"):
-    engine = create_engine(
-        db_url,
-        connect_args={"check_same_thread": False},
-        echo=settings.DEBUG,
-    )
-else:
-    # pool_pre_ping + pool_recycle=300 ensures SQLAlchemy automatically recovers
-    # from idle database connection drops
-    engine = create_engine(
+
+def normalize_database_url(raw_url: str) -> str:
+    """
+    Normalizes postgres:// and bare postgresql:// URLs to use psycopg2 when psycopg2
+    is installed and psycopg (v3) is not, ensuring compatibility across SQLAlchemy 2.0 and 2.1+.
+    """
+    url = raw_url.strip()
+    if url.startswith("postgres://"):
+        url = url.replace("postgres://", "postgresql://", 1)
+    if url.startswith("postgresql://"):
+        try:
+            import psycopg  # noqa: F401
+        except ImportError:
+            url = url.replace("postgresql://", "postgresql+psycopg2://", 1)
+    return url
+
+
+def create_db_engine(database_url: str, *, echo: bool = False):
+    """Creates a SQLAlchemy engine configured for SQLite or PostgreSQL."""
+    db_url = normalize_database_url(database_url)
+    if db_url.startswith("sqlite"):
+        eng = create_engine(
+            db_url,
+            connect_args={"check_same_thread": False},
+            echo=echo,
+        )
+
+        @event.listens_for(eng, "connect")
+        def _set_sqlite_pragma(dbapi_connection, _connection_record):
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+        return eng
+
+    return create_engine(
         db_url,
         pool_pre_ping=True,
         pool_recycle=300,
         pool_size=10,
         max_overflow=20,
-        echo=settings.DEBUG,
+        echo=echo,
     )
 
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
+db_url = normalize_database_url(settings.DATABASE_URL)
+engine = create_db_engine(db_url, echo=settings.DEBUG)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
+
 
 def get_db():
     """FastAPI dependency yielding an active SQLAlchemy session."""
@@ -40,27 +65,9 @@ def get_db():
     finally:
         db.close()
 
+
 def init_db():
-    """Initializes tables in database and applies lightweight schema updates."""
-    # Import all models to register them in Base.metadata
+    """Startup hook; database schema migrations are managed explicitly via Alembic."""
     import app.models  # noqa: F401
-    Base.metadata.create_all(bind=engine)
 
-    # Ensure schema migration for is_guest, origin_city, and children_ages on existing databases
-    from sqlalchemy import inspect, text
-    try:
-        with engine.connect() as conn:
-            inspector = inspect(engine)
-            tables = inspector.get_table_names()
-            if "trip_sessions" in tables:
-                columns = [c["name"] for c in inspector.get_columns("trip_sessions")]
-                if "is_guest" not in columns:
-                    conn.execute(text("ALTER TABLE trip_sessions ADD COLUMN is_guest BOOLEAN DEFAULT TRUE"))
-                if "origin_city" not in columns:
-                    conn.execute(text("ALTER TABLE trip_sessions ADD COLUMN origin_city VARCHAR(255)"))
-                if "children_ages" not in columns:
-                    conn.execute(text("ALTER TABLE trip_sessions ADD COLUMN children_ages VARCHAR(255)"))
-                conn.commit()
-    except Exception:
-        pass
-
+    logger.info("Database schema migrations are managed by Alembic; skipping runtime DDL.")

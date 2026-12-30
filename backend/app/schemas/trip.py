@@ -1,56 +1,114 @@
-from datetime import date, datetime
-from typing import List, Optional
-from pydantic import BaseModel, Field, ConfigDict
+import uuid
+from datetime import date, datetime, time
+from decimal import Decimal
+from typing import Any, List, Optional
 
-from app.schemas.message import MessageResponse
-from app.schemas.analytics import DestinationAnalyticsResponse
+from pydantic import BaseModel, ConfigDict, Field
 
-class TripBase(BaseModel):
-    title: Optional[str] = "My Trip"
-    traveler_name: Optional[str] = None
-    origin_city: Optional[str] = None
-    destination: Optional[str] = None
-    raw_destination: Optional[str] = None
+
+class TripCreate(BaseModel):
+    destination_slug: Optional[str] = None
+    destination_id: Optional[uuid.UUID] = None
+    title: Optional[str] = None
     start_date: Optional[date] = None
-    duration: int = Field(default=3, ge=1, le=30)
-    budget: str = Field(default="Moderate")  # Shoestring, Moderate, Luxury
-    travel_type: str = Field(default="Solo")  # Solo, Couple, Family, Friends
-    group_size: int = Field(default=1, ge=1, le=20)
-    children_ages: Optional[str] = None
-    interests: List[str] = Field(default_factory=list)
-    dietary_restrictions: List[str] = Field(default_factory=list)
+    end_date: Optional[date] = None
+    pace: str = Field(default="balanced")
+    transport_mode: str = Field(default="mixed")
+    preferences: dict[str, Any] = Field(default_factory=dict)
 
-class TripCreate(TripBase):
-    raw_destination: str
-    traveler_name: str
-    origin_city: Optional[str] = None
-    children_ages: Optional[str] = None
 
 class TripUpdate(BaseModel):
     title: Optional[str] = None
-    destination: Optional[str] = None
     start_date: Optional[date] = None
-    duration: Optional[int] = None
-    budget: Optional[str] = None
-    travel_type: Optional[str] = None
-    group_size: Optional[int] = None
-    interests: Optional[List[str]] = None
-    dietary_restrictions: Optional[List[str]] = None
-    status: Optional[str] = None
+    end_date: Optional[date] = None
+    pace: Optional[str] = None
+    transport_mode: Optional[str] = None
+    preferences: Optional[dict[str, Any]] = None
+    is_public_share: Optional[bool] = None
 
-class TripSessionResponse(TripBase):
-    id: str
-    user_id: Optional[str] = None
-    is_guest: bool = True
-    status: str
+
+class TripItemResponse(BaseModel):
+    id: uuid.UUID
+    trip_day_id: uuid.UUID
+    poi_id: Optional[uuid.UUID] = None
+    poi_name_snapshot: str
+    category_snapshot: str
+    indoor_outdoor_snap: str
+    lat_snapshot: float
+    lon_snapshot: float
+    position: int
+    start_time_local: Optional[time] = None
+    end_time_local: Optional[time] = None
+    travel_from_prev_sec: Optional[int] = None
+    travel_mode_from_prev: Optional[str] = None
+    is_locked: bool = False
+    status: str = "planned"
+    user_note: Optional[str] = None
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class TripDayResponse(BaseModel):
+    id: uuid.UUID
+    trip_id: uuid.UUID
+    day_index: int
+    trip_date: date
+    cluster_lat: Optional[float] = None
+    cluster_lon: Optional[float] = None
+    area_label: Optional[str] = None
+    indoor_ratio: Optional[Decimal] = None
+    weather_summary_json: Optional[dict[str, Any]] = None
+    swapped_from_day_index: Optional[int] = None
+    weather_swap_note: Optional[str] = None
+    notes: Optional[str] = None
+    updated_at: datetime
+    items: List[TripItemResponse] = Field(default_factory=list)
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class TripChecklistItemResponse(BaseModel):
+    id: uuid.UUID
+    trip_id: uuid.UUID
+    label: str
+    source: str
+    is_done: bool
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class TripResponse(BaseModel):
+    id: uuid.UUID
+    user_id: Optional[uuid.UUID] = None
+    is_guest: bool = False
+    destination_id: uuid.UUID
+    title: str
+    start_date: date
+    end_date: date
+    pace: str
+    transport_mode: str
+    preferences: dict[str, Any] = Field(default_factory=dict)
+    solver_version: str
+    share_slug: Optional[str] = None
+    is_public_share: bool = False
+    forked_from_trip_id: Optional[uuid.UUID] = None
+    fork_count: int = 0
+    last_weather_sync_at: Optional[datetime] = None
+    client_rev: int = 1
     created_at: datetime
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
 
-class TripSessionDetailResponse(TripSessionResponse):
-    messages: List[MessageResponse] = Field(default_factory=list)
-    analytics: Optional[DestinationAnalyticsResponse] = None
+
+class TripDetailResponse(TripResponse):
+    days: List[TripDayResponse] = Field(default_factory=list)
+    checklist_items: List[TripChecklistItemResponse] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)
 
+
+class TripChatStubRequest(BaseModel):
+    content: str = Field(..., min_length=1)

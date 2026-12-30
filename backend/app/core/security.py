@@ -1,9 +1,11 @@
 import os
-from datetime import datetime, timedelta
-from typing import Optional, Any, Union
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional, Union
+
 import jwt
 from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -35,6 +37,7 @@ security_bearer = HTTPBearer(auto_error=False)
 # Password hashing with fallback between passlib and direct bcrypt
 try:
     from passlib.context import CryptContext
+
     pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
     def verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -46,47 +49,62 @@ except Exception:
     import bcrypt
 
     def verify_password(plain_password: str, hashed_password: str) -> bool:
-        return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
+        return bcrypt.checkpw(
+            plain_password.encode("utf-8"), hashed_password.encode("utf-8")
+        )
 
     def get_password_hash(password: str) -> str:
         salt = bcrypt.gensalt()
         return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
 
 
-def create_access_token(subject: Union[str, Any], expires_delta: Optional[timedelta] = None) -> str:
+def parse_uuid(value: Optional[Union[str, uuid.UUID]]) -> Optional[uuid.UUID]:
+    """Safely converts a string or UUID into a uuid.UUID, returning None if invalid."""
+    if value is None:
+        return None
+    if isinstance(value, uuid.UUID):
+        return value
+    try:
+        return uuid.UUID(str(value))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def create_access_token(
+    subject: Union[str, Any], expires_delta: Optional[timedelta] = None
+) -> str:
     """Creates a signed JWT access token."""
+    now = datetime.now(timezone.utc)
     if expires_delta:
-        expire = datetime.utcnow() + expires_delta
+        expire = now + expires_delta
     else:
-        expire = datetime.utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+        expire = now + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
 
     to_encode = {
         "exp": expire,
         "sub": str(subject),
-        "iat": datetime.utcnow()
+        "iat": now,
     }
     secret_key = _get_secret_key()
-    encoded_jwt = jwt.encode(to_encode, secret_key, algorithm=settings.ALGORITHM)
-    return encoded_jwt
+    return jwt.encode(to_encode, secret_key, algorithm=settings.ALGORITHM)
 
 
 def decode_access_token(token: str) -> Optional[dict]:
     """Decodes and validates a JWT token."""
     try:
         secret_key = _get_secret_key()
-        payload = jwt.decode(token, secret_key, algorithms=[settings.ALGORITHM])
-        return payload
+        return jwt.decode(token, secret_key, algorithms=[settings.ALGORITHM])
     except (jwt.PyJWTError, Exception):
         return None
 
 
 def get_current_user(
     auth: Optional[HTTPAuthorizationCredentials] = Depends(security_bearer),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ) -> User:
     """
     FastAPI dependency to authenticate requests using JWT Bearer token.
-    Enforces user existence and session validity.
+    Enforces active user existence and session validity.
     """
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -101,11 +119,15 @@ def get_current_user(
     if payload is None:
         raise credentials_exception
 
-    user_id: Optional[str] = payload.get("sub")
-    if user_id is None:
+    user_uuid = parse_uuid(payload.get("sub"))
+    if user_uuid is None:
         raise credentials_exception
 
-    user = db.query(User).filter(User.id == user_id).first()
+    user = (
+        db.query(User)
+        .filter(User.id == user_uuid, User.status == "active")
+        .first()
+    )
     if user is None:
         raise credentials_exception
 
@@ -114,10 +136,10 @@ def get_current_user(
 
 def get_current_user_optional(
     auth: Optional[HTTPAuthorizationCredentials] = Depends(security_bearer),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ) -> Optional[User]:
     """
-    Optional authentication dependency. Returns User if a valid Bearer token
+    Optional authentication dependency. Returns active User if a valid Bearer token
     is provided, or None if unauthenticated / token is missing or invalid.
     """
     if not auth or not auth.credentials:
@@ -127,8 +149,12 @@ def get_current_user_optional(
     if payload is None:
         return None
 
-    user_id: Optional[str] = payload.get("sub")
-    if user_id is None:
+    user_uuid = parse_uuid(payload.get("sub"))
+    if user_uuid is None:
         return None
 
-    return db.query(User).filter(User.id == user_id).first()
+    return (
+        db.query(User)
+        .filter(User.id == user_uuid, User.status == "active")
+        .first()
+    )
