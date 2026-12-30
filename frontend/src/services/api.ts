@@ -9,7 +9,18 @@ import {
   AuthResponse,
 } from '../types';
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api';
+function resolveApiBaseUrl(): string {
+  const rawEnvUrl = (import.meta.env.VITE_API_URL || '').trim();
+  if (!rawEnvUrl) {
+    return import.meta.env.DEV ? 'http://localhost:8000/api' : '/api';
+  }
+
+  // Strip any trailing slashes so URL joins never produce double slashes (e.g. //api/trips)
+  const normalized = rawEnvUrl.replace(/\/+$/, '');
+  return normalized.endsWith('/api') ? normalized : `${normalized}/api`;
+}
+
+const API_BASE_URL = resolveApiBaseUrl();
 
 const apiClient = axios.create({
   baseURL: API_BASE_URL,

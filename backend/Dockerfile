@@ -25,6 +25,6 @@ COPY . .
 # Expose FastAPI port
 EXPOSE 8000
 
-# Launch application with Uvicorn
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Launch application with Uvicorn (binding to Render's injected $PORT with fallback to 8000)
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
 

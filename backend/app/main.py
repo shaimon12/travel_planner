@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from typing import List, Union
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -9,6 +10,24 @@ from app.core.config import settings
 from app.core.database import init_db
 from app.core.limiter import limiter
 from app.routers import api_router
+
+
+def parse_cors_origins(raw_origins: Union[str, List[str]]) -> List[str]:
+    """Parse comma-separated or list CORS origins, stripping whitespace and trailing slashes."""
+    if isinstance(raw_origins, str):
+        candidates = raw_origins.split(",")
+    else:
+        candidates = []
+        for entry in raw_origins:
+            if isinstance(entry, str):
+                candidates.extend(entry.split(","))
+
+    parsed: List[str] = []
+    for candidate in candidates:
+        origin = candidate.strip().rstrip("/")
+        if origin and origin not in parsed:
+            parsed.append(origin)
+    return parsed
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -43,9 +62,11 @@ async def rate_limit_exceeded_handler(request: Request, exc: RateLimitExceeded):
 
 # Configure Cross-Origin Resource Sharing (CORS) for React frontend
 # Explicitly allowing BYOK headers (X-API-Key, X-Base-URL, X-Model-Name) for preflight OPTIONS checks
+cors_origins = parse_cors_origins(settings.CORS_ORIGINS)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS if isinstance(settings.CORS_ORIGINS, list) else [settings.CORS_ORIGINS],
+    allow_origins=cors_origins,
     allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
@@ -65,6 +86,13 @@ app.add_middleware(
 
 # Register API routes under /api
 app.include_router(api_router, prefix=settings.API_V1_STR)
+
+
+@app.get("/health")
+def health():
+    """Lightweight zero-DB keep-alive health endpoint (keeps Render warm without waking Neon)."""
+    return {"status": "ok"}
+
 
 @app.get("/")
 def root():

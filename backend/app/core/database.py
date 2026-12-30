@@ -4,7 +4,7 @@ from sqlalchemy.orm import declarative_base, sessionmaker
 
 from app.core.config import settings
 
-db_url = settings.DATABASE_URL
+db_url = settings.DATABASE_URL.strip()
 # Automatically normalize legacy postgres:// URLs to postgresql:// for SQLAlchemy 2.0+
 if db_url.startswith("postgres://"):
     db_url = db_url.replace("postgres://", "postgresql://", 1)
@@ -17,9 +17,12 @@ if db_url.startswith("sqlite"):
         echo=settings.DEBUG,
     )
 else:
+    # pool_pre_ping + pool_recycle=300 ensures SQLAlchemy automatically recovers
+    # when serverless Postgres (e.g. Neon) scales to zero after 5 minutes of inactivity
     engine = create_engine(
         db_url,
         pool_pre_ping=True,
+        pool_recycle=300,
         pool_size=10,
         max_overflow=20,
         echo=settings.DEBUG,

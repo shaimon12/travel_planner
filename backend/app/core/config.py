@@ -1,3 +1,4 @@
+import json
 import os
 from typing import List, Union
 from pydantic import field_validator
@@ -46,9 +47,32 @@ class Settings(BaseSettings):
     ]
     
     @field_validator("CORS_ORIGINS", mode="before")
+    @classmethod
     def assemble_cors_origins(cls, v):
-        if isinstance(v, str) and not v.startswith("["):
-            return [origin.strip() for origin in v.split(",") if origin.strip()]
+        if isinstance(v, str):
+            raw = v.strip()
+            if raw.startswith("["):
+                try:
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, list):
+                        return [
+                            str(origin).strip().rstrip("/")
+                            for origin in parsed
+                            if str(origin).strip().rstrip("/")
+                        ]
+                except ValueError:
+                    pass
+            return [
+                origin.strip().rstrip("/")
+                for origin in raw.split(",")
+                if origin.strip().rstrip("/")
+            ]
+        if isinstance(v, list):
+            return [
+                str(origin).strip().rstrip("/")
+                for origin in v
+                if str(origin).strip().rstrip("/")
+            ]
         return v
 
     class Config:
