@@ -5,7 +5,7 @@ import { ChatInterface } from './components/ChatInterface';
 import { AnalyticsPanel } from './components/AnalyticsPanel';
 import { Login } from './components/auth/Login';
 import { Register } from './components/auth/Register';
-import { apiService } from './services/api';
+import { apiService, extractApiErrorMessage } from './services/api';
 import { useAuth } from './context/AuthContext';
 import { TripSession, TripDetail, TripCreateInput, Message } from './types';
 import { Loader2, Compass, X } from 'lucide-react';
@@ -204,13 +204,17 @@ export const App: React.FC = () => {
           analytics: result.analytics || prev.analytics,
         };
       });
-    } catch (err) {
+    } catch (err: unknown) {
       console.error('Error sending message to LangGraph agent:', err);
+      const detailMessage = extractApiErrorMessage(
+        err,
+        'Network or API Error. Please verify backend service and OPENROUTER_API_KEY configuration.'
+      );
       const errorMsg: Message = {
         id: `err-${Date.now()}`,
         trip_id: activeTripId,
         role: 'assistant',
-        content: '⚠️ Network or API Error. Please verify backend service and OPENROUTER_API_KEY configuration.',
+        content: `⚠️ ${detailMessage}`,
         created_at: new Date().toISOString(),
       };
       setActiveTrip(prev => {

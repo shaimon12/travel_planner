@@ -3,6 +3,7 @@ import json
 import re
 import logging
 from typing import List, Dict, Any, Optional
+from fastapi import HTTPException
 from app.core.config import settings
 
 logger = logging.getLogger("services.llm")
@@ -150,29 +151,76 @@ def invoke_llm(
 
     messages.append({"role": "user", "content": prompt})
 
-    try:
-        response = client.chat.completions.create(
-            model=model_name,
-            messages=messages,
-            temperature=temperature,
-        )
-        if response.choices and len(response.choices) > 0:
-            content = response.choices[0].message.content or ""
-            return content.strip()
-        return ""
-    except Exception as e:
-        err_msg = str(e)
-        logger.error(f"LLM completion call failed: {err_msg}")
-        if "429" in err_msg or "rate" in err_msg.lower() or "quota" in err_msg.lower():
-            return (
-                "⚠️ **Rate Limit Exceeded:** The model provider rate limit was reached. "
-                "Please retry in a moment or provide your own API key via Settings."
+    max_retries = 2
+    last_served_model = model_name
+    last_finish_reason = None
+
+    for attempt in range(max_retries + 1):
+        try:
+            response = client.chat.completions.create(
+                model=model_name,
+                messages=messages,
+                temperature=temperature,
             )
-        elif "401" in err_msg or "auth" in err_msg.lower():
-            return "⚠️ **Authentication Error:** The provided API key was rejected by the provider."
-        elif "404" in err_msg or "not found" in err_msg.lower():
-            return f"⚠️ **Model Not Found (404):** The model '{model_name}' was not found on '{effective_base_url}'."
-        return f"⚠️ **AI Service Error:** {err_msg}"
+        except Exception as e:
+            err_msg = str(e)
+            logger.error(f"LLM completion call failed (attempt {attempt + 1}/{max_retries + 1}): {err_msg}")
+            if "429" in err_msg or "rate" in err_msg.lower() or "quota" in err_msg.lower():
+                raise HTTPException(
+                    status_code=429,
+                    detail=(
+                        "AI provider rate limit exceeded. "
+                        "Please retry in a moment or provide your own API key via Settings."
+                    ),
+                )
+            elif "401" in err_msg or "auth" in err_msg.lower():
+                raise HTTPException(
+                    status_code=502,
+                    detail="Authentication Error: The provided API key was rejected by the AI provider.",
+                )
+            elif "404" in err_msg or "not found" in err_msg.lower():
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Model Not Found (404): The model '{model_name}' was not found on '{effective_base_url}'.",
+                )
+            raise HTTPException(
+                status_code=502,
+                detail=f"AI Service Error: {err_msg}",
+            )
+
+        served_model = getattr(response, "model", None) or model_name
+        first_choice = response.choices[0] if (response.choices and len(response.choices) > 0) else None
+        finish_reason = getattr(first_choice, "finish_reason", None) if first_choice else None
+        raw_content = (
+            first_choice.message.content
+            if (first_choice and getattr(first_choice, "message", None))
+            else None
+        )
+        last_served_model = served_model
+        last_finish_reason = finish_reason
+
+        logger.info(
+            f"LLM completion response (attempt {attempt + 1}/{max_retries + 1}): "
+            f"model='{served_model}', finish_reason='{finish_reason}', "
+            f"content_length={len(raw_content) if raw_content else 0}"
+        )
+
+        if raw_content is not None and raw_content.strip():
+            return raw_content.strip()
+
+        logger.warning(
+            f"Empty LLM completion received (attempt {attempt + 1}/{max_retries + 1}): "
+            f"model='{served_model}', finish_reason='{finish_reason}'"
+        )
+
+    raise HTTPException(
+        status_code=502,
+        detail=(
+            f"AI provider returned an empty response after {max_retries + 1} attempts "
+            f"(model='{last_served_model}', finish_reason='{last_finish_reason}'). "
+            "Please try again in a moment."
+        ),
+    )
 
 async def invoke_llm_async(
     prompt: str,
@@ -233,24 +281,71 @@ async def invoke_llm_async(
                 messages.append({"role": "user", "content": content})
     messages.append({"role": "user", "content": prompt})
 
-    try:
-        async with AsyncClient(
-            api_key=effective_api_key,
-            base_url=effective_base_url,
-            default_headers=custom_headers if custom_headers else None,
-        ) as async_client:
-            response = await async_client.chat.completions.create(
-                model=model_name,
-                messages=messages,
-                temperature=temperature,
+    max_retries = 2
+    last_served_model = model_name
+    last_finish_reason = None
+
+    async with AsyncClient(
+        api_key=effective_api_key,
+        base_url=effective_base_url,
+        default_headers=custom_headers if custom_headers else None,
+    ) as async_client:
+        for attempt in range(max_retries + 1):
+            try:
+                response = await async_client.chat.completions.create(
+                    model=model_name,
+                    messages=messages,
+                    temperature=temperature,
+                )
+            except Exception as e:
+                err_msg = str(e)
+                logger.error(f"Async LLM completion call failed (attempt {attempt + 1}/{max_retries + 1}): {err_msg}")
+                if "429" in err_msg or "rate" in err_msg.lower() or "quota" in err_msg.lower():
+                    raise HTTPException(
+                        status_code=429,
+                        detail=(
+                            "AI provider rate limit exceeded. "
+                            "Please retry in a moment or provide your own API key via Settings."
+                        ),
+                    )
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"AI Service Error: {err_msg}",
+                )
+
+            served_model = getattr(response, "model", None) or model_name
+            first_choice = response.choices[0] if (response.choices and len(response.choices) > 0) else None
+            finish_reason = getattr(first_choice, "finish_reason", None) if first_choice else None
+            raw_content = (
+                first_choice.message.content
+                if (first_choice and getattr(first_choice, "message", None))
+                else None
             )
-            if response.choices and len(response.choices) > 0:
-                return (response.choices[0].message.content or "").strip()
-            return ""
-    except Exception as e:
-        err_msg = str(e)
-        logger.error(f"Async LLM completion call failed: {err_msg}")
-        return f"⚠️ **AI Service Error:** {err_msg}"
+            last_served_model = served_model
+            last_finish_reason = finish_reason
+
+            logger.info(
+                f"Async LLM completion response (attempt {attempt + 1}/{max_retries + 1}): "
+                f"model='{served_model}', finish_reason='{finish_reason}', "
+                f"content_length={len(raw_content) if raw_content else 0}"
+            )
+
+            if raw_content is not None and raw_content.strip():
+                return raw_content.strip()
+
+            logger.warning(
+                f"Empty async LLM completion received (attempt {attempt + 1}/{max_retries + 1}): "
+                f"model='{served_model}', finish_reason='{finish_reason}'"
+            )
+
+    raise HTTPException(
+        status_code=502,
+        detail=(
+            f"AI provider returned an empty response after {max_retries + 1} attempts "
+            f"(model='{last_served_model}', finish_reason='{last_finish_reason}'). "
+            "Please try again in a moment."
+        ),
+    )
 
 def get_destination_analytics(
     prompt: str,
@@ -324,17 +419,37 @@ def get_destination_analytics(
     ]
 
     raw_response = ""
-    try:
-        response = client.chat.completions.create(
-            model=model_name,
-            messages=messages,
-            temperature=0.2,
-        )
-        if response.choices:
-            raw_response = response.choices[0].message.content or ""
-    except Exception as e:
-        logger.error(f"Analytics completion call failed: {e}")
-        return fallback_data
+    max_retries = 2
+    for attempt in range(max_retries + 1):
+        try:
+            response = client.chat.completions.create(
+                model=model_name,
+                messages=messages,
+                temperature=0.2,
+            )
+            served_model = getattr(response, "model", None) or model_name
+            first_choice = response.choices[0] if (response.choices and len(response.choices) > 0) else None
+            finish_reason = getattr(first_choice, "finish_reason", None) if first_choice else None
+            raw_content = (
+                first_choice.message.content
+                if (first_choice and getattr(first_choice, "message", None))
+                else None
+            )
+            logger.info(
+                f"Analytics LLM response (attempt {attempt + 1}/{max_retries + 1}): "
+                f"model='{served_model}', finish_reason='{finish_reason}', "
+                f"content_length={len(raw_content) if raw_content else 0}"
+            )
+            if raw_content is not None and raw_content.strip():
+                raw_response = raw_content.strip()
+                break
+            logger.warning(
+                f"Empty analytics LLM completion (attempt {attempt + 1}/{max_retries + 1}): "
+                f"model='{served_model}', finish_reason='{finish_reason}'"
+            )
+        except Exception as e:
+            logger.error(f"Analytics completion call failed: {e}")
+            return fallback_data
 
     if not raw_response:
         return fallback_data

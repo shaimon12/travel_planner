@@ -16,8 +16,69 @@ const apiClient = axios.create({
   headers: {
     'Content-Type': 'application/json',
   },
-  timeout: 45000, // accommodate multi-agent LLM reasoning
+  timeout: 90000, // accommodate multi-agent LLM reasoning and automatic retries
 });
+
+/**
+ * Extracts a human-readable error message from a FastAPI/Axios error payload.
+ * Prefers backend JSON `detail` (e.g. 502 or 429) over generic connection fallbacks.
+ */
+export function extractApiErrorMessage(error: unknown, fallback: string): string {
+  if (axios.isAxiosError(error)) {
+    const data = error.response?.data as
+      | { detail?: unknown; message?: unknown; error?: unknown }
+      | string
+      | undefined;
+
+    if (data && typeof data === 'object') {
+      if (typeof data.detail === 'string' && data.detail.trim()) {
+        return data.detail.trim();
+      }
+      if (Array.isArray(data.detail) && data.detail.length > 0) {
+        const joined = data.detail
+          .map((item: unknown) => {
+            if (typeof item === 'string') return item;
+            if (item && typeof item === 'object' && 'msg' in item) {
+              return String((item as { msg?: unknown }).msg || '');
+            }
+            return '';
+          })
+          .filter(Boolean)
+          .join('; ');
+        if (joined) return joined;
+      }
+      if (typeof data.message === 'string' && data.message.trim()) {
+        return data.message.trim();
+      }
+    } else if (typeof data === 'string' && data.trim()) {
+      try {
+        const parsed = JSON.parse(data);
+        if (typeof parsed?.detail === 'string' && parsed.detail.trim()) {
+          return parsed.detail.trim();
+        }
+      } catch {
+        const trimmed = data.trim();
+        if (!trimmed.startsWith('<') && trimmed.length <= 300) {
+          return trimmed;
+        }
+      }
+    }
+
+    if (error.code === 'ECONNABORTED') {
+      return 'Request timed out while waiting for the AI provider. Please try again.';
+    }
+    if (error.response?.status === 429) {
+      return 'Rate limit exceeded. Please wait a moment before trying again.';
+    }
+    if (error.response?.status === 502) {
+      return 'The AI provider returned an invalid or empty response. Please try again.';
+    }
+  } else if (error instanceof Error && error.message.trim()) {
+    return error.message.trim();
+  }
+
+  return fallback;
+}
 
 // Axios Request Interceptor: Attach JWT Bearer Token & BYOK Custom Headers
 apiClient.interceptors.request.use(
@@ -47,7 +108,7 @@ apiClient.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
-// Axios Response Interceptor: Handle Unauthorized
+// Axios Response Interceptor: Handle Unauthorized & Surface Backend Detail Messages
 apiClient.interceptors.response.use(
   (response) => response,
   (error) => {
@@ -59,6 +120,12 @@ apiClient.interceptors.response.use(
         window.dispatchEvent(new Event('auth-unauthorized'));
       }
     }
+
+    const detail = error.response?.data?.detail;
+    if (typeof detail === 'string' && detail.trim()) {
+      error.message = detail.trim();
+    }
+
     return Promise.reject(error);
   }
 );

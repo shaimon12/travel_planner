@@ -71,7 +71,7 @@ def create_trip(
         cutoff_time = datetime.utcnow() - timedelta(hours=48)
         clean_dest = trip_in.raw_destination.strip()
 
-        cached_trip = (
+        candidate_trips = (
             db.query(TripSession)
             .filter(
                 (func.lower(TripSession.raw_destination) == clean_dest.lower()) |
@@ -83,18 +83,29 @@ def create_trip(
                 TripSession.created_at >= cutoff_time,
             )
             .order_by(TripSession.created_at.desc())
-            .first()
+            .all()
         )
 
-        # Check if cached trip contains an initial generated itinerary message
+        # Ignore any cached trip whose primary assistant message is empty or whitespace-only
+        cached_trip = None
         cached_itinerary_msg = None
-        if cached_trip and cached_trip.messages:
-            for m in cached_trip.messages:
-                if m.role == "assistant" and m.content and len(m.content) > 50:
-                    cached_itinerary_msg = m
-                    break
+        for candidate in candidate_trips:
+            primary_assistant_msg = next(
+                (m for m in (candidate.messages or []) if m.role == "assistant"),
+                None,
+            )
+            primary_content = (
+                primary_assistant_msg.content.strip()
+                if (primary_assistant_msg and primary_assistant_msg.content)
+                else ""
+            )
+            if primary_content and len(primary_content) > 50 and not primary_content.startswith("⚠️"):
+                cached_trip = candidate
+                cached_itinerary_msg = primary_assistant_msg
+                break
 
-        if cached_trip and cached_itinerary_msg:
+        if cached_trip and cached_itinerary_msg and cached_itinerary_msg.content.strip():
+            cached_content = cached_itinerary_msg.content.strip()
             # Clone cached trip directly, bypassing LLM completely
             destination_name = cached_trip.destination or clean_dest
             title = trip_in.title if trip_in.title and trip_in.title != "My Trip" else f"Trip to {destination_name}"
@@ -123,7 +134,7 @@ def create_trip(
             db.commit()
             db.refresh(new_trip)
 
-            # Clone assistant message with itinerary & flight_data
+            # Clone assistant message with itinerary & flight_data (verified non-empty)
             cached_meta = dict(cached_itinerary_msg.meta or {})
             cached_meta["cached"] = True
             cached_meta["cached_from"] = cached_trip.id
@@ -131,7 +142,7 @@ def create_trip(
             new_message = Message(
                 trip_id=new_trip.id,
                 role="assistant",
-                content=cached_itinerary_msg.content,
+                content=cached_content,
                 meta=cached_meta
             )
             db.add(new_message)
@@ -179,6 +190,14 @@ def create_trip(
             detail=agent_output["error"]
         )
 
+    # Guard against persisting empty/whitespace assistant itineraries (prevents cache poisoning)
+    itinerary_content = (agent_output.get("itinerary") or "").strip()
+    if not itinerary_content:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="AI provider returned an empty itinerary. Please try again in a moment."
+        )
+
     destination_name = agent_output.get("validated_destination") or trip_in.raw_destination
     title = trip_in.title if trip_in.title and trip_in.title != "My Trip" else f"Trip to {destination_name}"
 
@@ -208,8 +227,7 @@ def create_trip(
     db.commit()
     db.refresh(trip)
 
-    # 2. Persist initial generated itinerary as assistant message
-    itinerary_content = agent_output.get("itinerary", "")
+    # 2. Persist initial generated itinerary as assistant message (verified non-empty)
     initial_message = Message(
         trip_id=trip.id,
         role="assistant",
@@ -360,11 +378,11 @@ def chat_with_trip(
     db.add(user_msg)
     db.commit()
 
-    # 2. Extract conversation history for agent context
+    # 2. Extract conversation history for agent context (ignore any empty legacy rows)
     past_messages = [
         {"role": m.role, "content": m.content}
         for m in trip.messages
-        if m.role in ["user", "assistant"]
+        if m.role in ["user", "assistant"] and m.content and m.content.strip()
     ]
 
     # 3. Route through LangGraph conversational workflow
@@ -391,11 +409,16 @@ def chat_with_trip(
         user_message=clean_user_message
     )
 
-    ai_reply = chat_result.get("response") or "I apologize, I could not generate a response. Please try again."
+    ai_reply = (chat_result.get("response") or "").strip()
+    if not ai_reply:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="AI provider returned an empty response. Please try again in a moment."
+        )
 
     flight_data = chat_result.get("flight_data")
 
-    # 4. Persist AI response message to database
+    # 4. Persist AI response message to database (verified non-empty)
     assistant_msg = Message(
         trip_id=trip.id,
         role="assistant",

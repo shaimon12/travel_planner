@@ -2,6 +2,7 @@ import json
 import logging
 from typing import TypedDict, List, Dict, Any, Optional
 from datetime import date
+from fastapi import HTTPException
 
 from app.services.llm import invoke_llm, get_destination_analytics
 from app.services.weather import get_weather_data
@@ -390,6 +391,8 @@ def run_agent_workflow(initial_state: AgentState) -> AgentState:
         try:
             result = compiled_graph.invoke(initial_state)
             return result
+        except HTTPException:
+            raise
         except Exception as e:
             logger.error(f"LangGraph execution exception, falling back to sequential runner: {e}")
 

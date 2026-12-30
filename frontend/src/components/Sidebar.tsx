@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { TripSession, TripCreateInput } from '../types';
 import { SettingsModal } from './SettingsModal';
+import { extractApiErrorMessage } from '../services/api';
 
 interface SidebarProps {
   trips: TripSession[];
@@ -156,8 +157,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       });
       setShowForm(false);
       setRawDestination('');
-    } catch (err: any) {
-      setFormError(err.response?.data?.detail || 'Failed to initialize trip. Please check connection.');
+    } catch (err: unknown) {
+      setFormError(extractApiErrorMessage(err, 'Failed to initialize trip. Please check connection.'));
     }
   };
 
