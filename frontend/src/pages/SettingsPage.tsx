@@ -442,7 +442,7 @@ export const SettingsPage: React.FC = () => {
       </section>
 
       <footer className="text-center text-xs text-muted dark:text-night-muted pt-2 pb-4">
-        © OpenStreetMap contributors (ODbL) · Weather by Open-Meteo (CC BY 4.0)
+        Maps by OpenFreeMap / © OpenMapTiles · © OpenStreetMap contributors (ODbL) · Weather by Open-Meteo (CC BY 4.0)
       </footer>
 
       {/* Inline Delete Account Confirmation Modal */}

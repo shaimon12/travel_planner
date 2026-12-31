@@ -1,28 +1,25 @@
-import React, { useMemo, useState } from 'react';
-import { ExternalLink, Lock, MapPin, Navigation } from 'lucide-react';
+import React, {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
+import { ExternalLink, Lock, MapPin, Navigation, X } from 'lucide-react';
+import { useTheme } from '../context/ThemeContext';
+import {
+  DAY_COLORS,
+  OfflineRouteSvg,
+  type FallbackReason,
+  type RouteMapDay,
+  type RouteMapStop,
+  type RouteStopEntry,
+} from './OfflineRouteSvg';
 
-export interface RouteMapStop {
-  id?: string;
-  position: number;
-  poi_name_snapshot: string;
-  category_snapshot: string;
-  indoor_outdoor_snap: string;
-  lat_snapshot: number;
-  lon_snapshot: number;
-  start_time_local: string | null;
-  end_time_local: string | null;
-  travel_from_prev_sec: number | null;
-  travel_mode_from_prev: string | null;
-  is_locked?: boolean;
-  status: string;
-}
+export type { RouteMapDay, RouteMapStop };
 
-export interface RouteMapDay {
-  day_index: number;
-  trip_date: string;
-  area_label: string | null;
-  items: RouteMapStop[];
-}
+const LiveStreetMap = lazy(() => import('./LiveStreetMap'));
 
 interface DayRouteMapProps {
   days: RouteMapDay[];
@@ -32,32 +29,46 @@ interface DayRouteMapProps {
   compact?: boolean;
 }
 
-const DAY_COLORS = [
-  '#0F766E', // deep teal
-  '#C2410C', // terracotta
-  '#2563EB', // slate blue
-  '#7C3AED', // plum
-  '#047857', // emerald
-  '#B45309', // amber
-  '#BE185D', // rose
-];
+function detectWebGLSupport(): boolean {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return false;
+  }
+  try {
+    const canvas = document.createElement('canvas');
+    const gl =
+      canvas.getContext('webgl2') ||
+      canvas.getContext('webgl') ||
+      canvas.getContext('experimental-webgl');
+    return Boolean(gl);
+  } catch {
+    return false;
+  }
+}
 
 function formatTime(raw: string | null): string {
   return raw ? raw.slice(0, 5) : '';
 }
 
+function formatCategory(raw: string): string {
+  return raw ? raw.replace(/_/g, ' ') : '';
+}
+
 function formatLeg(sec: number | null, mode: string | null): string {
   if (!sec || sec <= 0) return 'First stop';
   const mins = Math.max(1, Math.round(sec / 60));
-  const label = mode === 'walking' ? 'walk' : mode || 'transit';
+  const label = (mode || '').toLowerCase() === 'walking' ? 'walk' : mode || 'transit';
   return `${mins} min ${label}`;
 }
 
 function buildGoogleMapsDayUrl(stops: RouteMapStop[]): string | null {
   if (stops.length === 0) return null;
-  const coords = stops.map((s) => `${s.lat_snapshot.toFixed(6)},${s.lon_snapshot.toFixed(6)}`);
+  const coords = stops.map(
+    (s) => `${s.lat_snapshot.toFixed(6)},${s.lon_snapshot.toFixed(6)}`
+  );
   if (coords.length === 1) {
-    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(coords[0])}`;
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+      coords[0]
+    )}`;
   }
   const origin = coords[0];
   const destination = coords[coords.length - 1];
@@ -71,6 +82,54 @@ function buildGoogleMapsDayUrl(stops: RouteMapStop[]): string | null {
   return `https://www.google.com/maps/dir/?${params.toString()}`;
 }
 
+interface MapBoundaryProps {
+  onError: () => void;
+  children: React.ReactNode;
+}
+
+interface MapBoundaryState {
+  hasError: boolean;
+}
+
+class MapLoadErrorBoundary extends React.Component<
+  MapBoundaryProps,
+  MapBoundaryState
+> {
+  state: MapBoundaryState = { hasError: false };
+
+  static getDerivedStateFromError(): MapBoundaryState {
+    return { hasError: true };
+  }
+
+  componentDidCatch(): void {
+    this.props.onError();
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return null;
+    }
+    return this.props.children;
+  }
+}
+
+const MapSkeleton: React.FC<{ compact: boolean }> = ({ compact }) => (
+  <div
+    className={`w-full ${
+      compact ? 'h-[340px] sm:h-[380px]' : 'h-[420px] sm:h-[500px]'
+    } bg-paper dark:bg-[#0F161D] flex flex-col items-center justify-center gap-2.5 animate-pulse`}
+    role="status"
+    aria-label="Loading street map"
+  >
+    <div className="w-10 h-10 rounded-full bg-surface dark:bg-night-surface border border-stoneLine dark:border-night-border flex items-center justify-center shadow-sm">
+      <MapPin className="w-5 h-5 text-tealfold dark:text-tealfold-bright" />
+    </div>
+    <span className="text-xs font-medium text-muted dark:text-night-muted">
+      Loading interactive street map…
+    </span>
+  </div>
+);
+
 export const DayRouteMap: React.FC<DayRouteMapProps> = ({
   days,
   selectedDayIndex,
@@ -78,8 +137,48 @@ export const DayRouteMap: React.FC<DayRouteMapProps> = ({
   highlightedStopKey,
   compact = false,
 }) => {
+  const { resolvedTheme } = useTheme();
+
   const [showAllDays, setShowAllDays] = useState(false);
   const [activeStopKey, setActiveStopKey] = useState<string | null>(null);
+  const [dismissedHighlightKey, setDismissedHighlightKey] = useState<string | null>(null);
+  const [tappedStopSignal, setTappedStopSignal] = useState<{
+    key: string;
+    seq: number;
+  } | null>(null);
+
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const webglSupported = useMemo(() => detectWebGLSupport(), []);
+  const [styleFailed, setStyleFailed] = useState(false);
+  const [liveRetryKey, setLiveRetryKey] = useState(0);
+
+  // Track browser online / offline transitions
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      setStyleFailed(false);
+      setLiveRetryKey((k) => k + 1);
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  // Reset stop selection when switching single-day view
+  useEffect(() => {
+    if (!showAllDays) {
+      setActiveStopKey(null);
+      setTappedStopSignal(null);
+    }
+  }, [selectedDayIndex, showAllDays]);
 
   const visibleDays = useMemo(() => {
     if (showAllDays) return days;
@@ -92,91 +191,101 @@ export const DayRouteMap: React.FC<DayRouteMapProps> = ({
     [days, selectedDayIndex]
   );
 
-  // Project coordinates with aspect-corrected equirectangular projection
-  const projected = useMemo(() => {
-    const W = 560;
-    const H = compact ? 340 : 400;
-    const PAD = 44;
-
-    const allStops: Array<{
-      key: string;
-      dayIndex: number;
-      stopIndex: number;
-      stop: RouteMapStop;
-    }> = [];
-
+  const visibleEntries: RouteStopEntry[] = useMemo(() => {
+    const list: RouteStopEntry[] = [];
     visibleDays.forEach((d) => {
-      const nonSkipped = d.items.filter((i) => i.status !== 'skipped');
+      const color = DAY_COLORS[d.day_index % DAY_COLORS.length];
+      const nonSkipped = d.items.filter(
+        (i) =>
+          i.status !== 'skipped' &&
+          Number.isFinite(i.lat_snapshot) &&
+          Number.isFinite(i.lon_snapshot)
+      );
       nonSkipped.forEach((stop, idx) => {
-        allStops.push({
+        list.push({
           key: `${d.day_index}-${stop.id ?? stop.position}`,
           dayIndex: d.day_index,
           stopIndex: idx,
           stop,
+          color,
         });
       });
     });
+    return list;
+  }, [visibleDays]);
 
-    if (allStops.length === 0) {
-      return { W, H, points: [], byDay: new Map<number, Array<{ x: number; y: number; key: string; stopIndex: number; stop: RouteMapStop; dayIndex: number }>>() };
-    }
+  const effectiveHighlight =
+    highlightedStopKey && highlightedStopKey !== dismissedHighlightKey
+      ? highlightedStopKey
+      : null;
+  const effectiveActiveKey = activeStopKey ?? effectiveHighlight ?? null;
 
-    const lats = allStops.map((s) => s.stop.lat_snapshot);
-    const midLatRad = (((Math.min(...lats) + Math.max(...lats)) / 2) * Math.PI) / 180;
-    const cosLat = Math.max(0.2, Math.cos(midLatRad));
-
-    const rawPts = allStops.map((entry) => ({
-      ...entry,
-      rx: entry.stop.lon_snapshot * cosLat,
-      ry: entry.stop.lat_snapshot,
-    }));
-
-    const minX = Math.min(...rawPts.map((p) => p.rx));
-    const maxX = Math.max(...rawPts.map((p) => p.rx));
-    const minY = Math.min(...rawPts.map((p) => p.ry));
-    const maxY = Math.max(...rawPts.map((p) => p.ry));
-
-    const spanX = Math.max(maxX - minX, 0.002);
-    const spanY = Math.max(maxY - minY, 0.002);
-
-    const availW = W - PAD * 2;
-    const availH = H - PAD * 2;
-    const scale = Math.min(availW / spanX, availH / spanY);
-
-    const offsetX = PAD + (availW - spanX * scale) / 2;
-    const offsetY = PAD + (availH - spanY * scale) / 2;
-
-    const points = rawPts.map((p) => ({
-      key: p.key,
-      dayIndex: p.dayIndex,
-      stopIndex: p.stopIndex,
-      stop: p.stop,
-      x: offsetX + (p.rx - minX) * scale,
-      y: offsetY + (maxY - p.ry) * scale,
-    }));
-
-    const byDay = new Map<number, typeof points>();
-    points.forEach((pt) => {
-      const list = byDay.get(pt.dayIndex) ?? [];
-      list.push(pt);
-      byDay.set(pt.dayIndex, list);
-    });
-
-    return { W, H, points, byDay };
-  }, [visibleDays, compact]);
-
-  const effectiveActiveKey = activeStopKey ?? highlightedStopKey ?? null;
-  const selectedPoint =
-    projected.points.find((p) => p.key === effectiveActiveKey) ?? null;
+  const selectedEntry = useMemo(
+    () => visibleEntries.find((e) => e.key === effectiveActiveKey) ?? null,
+    [visibleEntries, effectiveActiveKey]
+  );
 
   const activeDayStops = useMemo(
-    () => (activeDayObj?.items ?? []).filter((i) => i.status !== 'skipped'),
+    () =>
+      (activeDayObj?.items ?? []).filter(
+        (i) =>
+          i.status !== 'skipped' &&
+          Number.isFinite(i.lat_snapshot) &&
+          Number.isFinite(i.lon_snapshot)
+      ),
     [activeDayObj]
   );
+
   const fullDayMapsUrl = useMemo(
     () => buildGoogleMapsDayUrl(activeDayStops),
     [activeDayStops]
   );
+
+  const fallbackReason: FallbackReason | null = !isOnline
+    ? 'offline'
+    : !webglSupported
+      ? 'no-webgl'
+      : styleFailed
+        ? 'style-error'
+        : null;
+
+  const useLiveMap = fallbackReason === null;
+
+  const handleSelectStop = useCallback(
+    (stopKey: string | null, dayIndex?: number) => {
+      if (stopKey === null) {
+        setActiveStopKey(null);
+        if (highlightedStopKey) {
+          setDismissedHighlightKey(highlightedStopKey);
+        }
+        return;
+      }
+
+      setDismissedHighlightKey(null);
+      setActiveStopKey(stopKey);
+      setTappedStopSignal((prev) => ({
+        key: stopKey,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+
+      if (showAllDays && onSelectDay && dayIndex !== undefined) {
+        onSelectDay(dayIndex);
+      }
+    },
+    [highlightedStopKey, onSelectDay, showAllDays]
+  );
+
+  const handleStyleError = useCallback(() => {
+    setStyleFailed(true);
+  }, []);
+
+  const handleRetryLive = useCallback(() => {
+    if (!webglSupported) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    setIsOnline(true);
+    setStyleFailed(false);
+    setLiveRetryKey((k) => k + 1);
+  }, [webglSupported]);
 
   return (
     <div className="rounded-2xl bg-surface dark:bg-night-surface border border-stoneLine dark:border-night-border shadow-card overflow-hidden">
@@ -199,6 +308,7 @@ export const DayRouteMap: React.FC<DayRouteMapProps> = ({
             onClick={() => {
               setShowAllDays(false);
               setActiveStopKey(null);
+              setTappedStopSignal(null);
             }}
             className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition ${
               !showAllDays
@@ -213,6 +323,7 @@ export const DayRouteMap: React.FC<DayRouteMapProps> = ({
             onClick={() => {
               setShowAllDays(true);
               setActiveStopKey(null);
+              setTappedStopSignal(null);
             }}
             className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition ${
               showAllDays
@@ -225,237 +336,155 @@ export const DayRouteMap: React.FC<DayRouteMapProps> = ({
         </div>
       </div>
 
-      {/* Interactive SVG Map Canvas */}
-      <div className="relative bg-paper dark:bg-[#0F161D] select-none">
-        {projected.points.length === 0 ? (
-          <div className="h-64 flex flex-col items-center justify-center text-sm text-muted dark:text-night-muted px-6 text-center">
-            <MapPin className="w-6 h-6 mb-2 opacity-60" />
-            No active stops plotted for this day yet.
-          </div>
+      {/* Map Viewport (Live MapLibre Street Map or Automatic Offline SVG Fallback) */}
+      <div className="relative">
+        {useLiveMap ? (
+          <MapLoadErrorBoundary key={liveRetryKey} onError={handleStyleError}>
+            <Suspense fallback={<MapSkeleton compact={compact} />}>
+              <LiveStreetMap
+                visibleDays={visibleDays}
+                showAllDays={showAllDays}
+                effectiveActiveKey={effectiveActiveKey}
+                tappedStopSignal={tappedStopSignal}
+                resolvedTheme={resolvedTheme}
+                compact={compact}
+                hasSelectedCard={Boolean(selectedEntry)}
+                onSelectStop={handleSelectStop}
+                onStyleError={handleStyleError}
+              />
+            </Suspense>
+          </MapLoadErrorBoundary>
         ) : (
-          <svg
-            viewBox={`0 0 ${projected.W} ${projected.H}`}
-            className="w-full h-auto block"
-            role="img"
-            aria-label="Offline folded route map showing ordered trip stops"
-          >
-            {/* Paper fold subtle background grid */}
-            <defs>
-              <pattern
-                id="dayfold-grid"
-                width="40"
-                height="40"
-                patternUnits="userSpaceOnUse"
-              >
-                <path
-                  d="M 40 0 L 0 0 0 40"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeOpacity="0.06"
-                  strokeWidth="1"
-                />
-              </pattern>
-            </defs>
-            <rect
-              width={projected.W}
-              height={projected.H}
-              fill="url(#dayfold-grid)"
-              className="text-ink dark:text-night-ink"
-            />
-
-            {/* Fold crease lines */}
-            <line
-              x1={projected.W / 3}
-              y1={0}
-              x2={projected.W / 3}
-              y2={projected.H}
-              stroke="currentColor"
-              strokeOpacity="0.05"
-              strokeWidth="1.5"
-              className="text-ink dark:text-night-ink"
-            />
-            <line
-              x1={(projected.W * 2) / 3}
-              y1={0}
-              x2={(projected.W * 2) / 3}
-              y2={projected.H}
-              stroke="currentColor"
-              strokeOpacity="0.05"
-              strokeWidth="1.5"
-              className="text-ink dark:text-night-ink"
-            />
-
-            {/* Route legs per day */}
-            {Array.from(projected.byDay.entries()).map(([dayIdx, pts]) => {
-              const color = DAY_COLORS[dayIdx % DAY_COLORS.length];
-              return (
-                <g key={`legs-${dayIdx}`}>
-                  {pts.map((pt, idx) => {
-                    if (idx === 0) return null;
-                    const prev = pts[idx - 1];
-                    const mode = (pt.stop.travel_mode_from_prev || 'walking').toLowerCase();
-                    const isWalk = mode === 'walking';
-                    return (
-                      <line
-                        key={`leg-${pt.key}`}
-                        x1={prev.x}
-                        y1={prev.y}
-                        x2={pt.x}
-                        y2={pt.y}
-                        stroke={color}
-                        strokeWidth={showAllDays ? 2.5 : 3.2}
-                        strokeOpacity={showAllDays ? 0.78 : 0.9}
-                        strokeDasharray={isWalk ? undefined : '7 5'}
-                        strokeLinecap="round"
-                      />
-                    );
-                  })}
-                </g>
-              );
-            })}
-
-            {/* Numbered Stop Pins */}
-            {projected.points.map((pt) => {
-              const color = DAY_COLORS[pt.dayIndex % DAY_COLORS.length];
-              const isSelected = pt.key === effectiveActiveKey;
-              return (
-                <g
-                  key={pt.key}
-                  transform={`translate(${pt.x}, ${pt.y})`}
-                  onClick={() => {
-                    setActiveStopKey(pt.key);
-                    if (showAllDays && onSelectDay) {
-                      onSelectDay(pt.dayIndex);
-                    }
-                  }}
-                  className="cursor-pointer"
-                  role="button"
-                  tabIndex={0}
-                  aria-label={`Stop ${pt.stopIndex + 1}: ${pt.stop.poi_name_snapshot}`}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      setActiveStopKey(pt.key);
-                    }
-                  }}
-                >
-                  {isSelected && (
-                    <circle
-                      r={20}
-                      fill={color}
-                      fillOpacity={0.2}
-                    />
-                  )}
-                  <circle
-                    r={isSelected ? 15 : 13}
-                    fill={color}
-                    stroke="#FFFFFF"
-                    strokeWidth={2.5}
-                  />
-                  <text
-                    textAnchor="middle"
-                    dominantBaseline="central"
-                    fill="#FFFFFF"
-                    fontSize="11"
-                    fontWeight="700"
-                    style={{ pointerEvents: 'none' }}
-                  >
-                    {pt.stopIndex + 1}
-                  </text>
-                  {pt.stop.is_locked && (
-                    <circle
-                      cx={10}
-                      cy={-10}
-                      r={5}
-                      fill="#C2410C"
-                      stroke="#FFFFFF"
-                      strokeWidth={1.6}
-                    />
-                  )}
-                </g>
-              );
-            })}
-          </svg>
+          <OfflineRouteSvg
+            visibleDays={visibleDays}
+            showAllDays={showAllDays}
+            effectiveActiveKey={effectiveActiveKey}
+            onSelectStop={handleSelectStop}
+            compact={compact}
+            fallbackReason={fallbackReason}
+            canRetryLive={isOnline && webglSupported}
+            onRetryLive={handleRetryLive}
+          />
         )}
 
-        {/* Map Legend Overlay */}
-        <div className="px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted dark:text-night-muted border-t border-stoneLine/70 dark:border-night-border/70 bg-surface/80 dark:bg-night-surface/80">
-          <div className="flex items-center gap-3">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-5 h-0.5 bg-tealfold dark:bg-tealfold-bright inline-block rounded" />
-              Walk
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-5 h-0 border-t-2 border-dashed border-tealfold dark:border-tealfold-bright inline-block" />
-              Transit / Drive
-            </span>
+        {/* Floating Bottom Selected-Stop Card */}
+        {selectedEntry && (
+          <div
+            className={`absolute inset-x-3 ${
+              useLiveMap ? 'bottom-8' : 'bottom-3'
+            } z-20 rounded-xl bg-surface/95 dark:bg-night-surface/95 backdrop-blur-md border border-stoneLine dark:border-night-border shadow-lg p-3`}
+          >
+            <div className="flex items-start justify-between gap-2.5">
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex items-center gap-2">
+                  <span
+                    className="inline-flex items-center justify-center w-5 h-5 rounded-full text-white text-[11px] font-bold shrink-0"
+                    style={{ backgroundColor: selectedEntry.color }}
+                  >
+                    {selectedEntry.stopIndex + 1}
+                  </span>
+                  <p className="text-sm font-bold text-ink dark:text-night-ink truncate">
+                    {selectedEntry.stop.poi_name_snapshot}
+                  </p>
+                  {selectedEntry.stop.is_locked && (
+                    <Lock
+                      className="w-3.5 h-3.5 text-terracotta dark:text-terracotta-bright shrink-0"
+                      aria-label="Locked stop"
+                    />
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted dark:text-night-muted">
+                  {selectedEntry.stop.start_time_local && (
+                    <span className="font-semibold text-ink dark:text-night-ink">
+                      {formatTime(selectedEntry.stop.start_time_local)}
+                      {selectedEntry.stop.end_time_local
+                        ? `–${formatTime(selectedEntry.stop.end_time_local)}`
+                        : ''}
+                    </span>
+                  )}
+                  {selectedEntry.stop.category_snapshot && (
+                    <span className="px-1.5 py-0.5 rounded bg-paper dark:bg-night border border-stoneLine/80 dark:border-night-border/80 capitalize">
+                      {formatCategory(selectedEntry.stop.category_snapshot)}
+                    </span>
+                  )}
+                  <span className="px-1.5 py-0.5 rounded bg-paper dark:bg-night border border-stoneLine/80 dark:border-night-border capitalize">
+                    {selectedEntry.stop.indoor_outdoor_snap}
+                  </span>
+                  <span>
+                    {formatLeg(
+                      selectedEntry.stop.travel_from_prev_sec,
+                      selectedEntry.stop.travel_mode_from_prev
+                    )}
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => handleSelectStop(null)}
+                aria-label="Dismiss stop preview"
+                className="p-1 rounded-lg text-muted hover:text-ink dark:hover:text-night-ink hover:bg-paper dark:hover:bg-night transition shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="mt-2.5 pt-2 border-t border-stoneLine/70 dark:border-night-border/70 flex items-center justify-between gap-2">
+              {showAllDays ? (
+                <span className="text-[11px] font-medium text-muted dark:text-night-muted">
+                  Day {selectedEntry.dayIndex + 1}
+                </span>
+              ) : (
+                <span className="text-[11px] text-muted dark:text-night-muted">
+                  Stop {selectedEntry.stopIndex + 1}
+                </span>
+              )}
+              <a
+                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                  `${selectedEntry.stop.lat_snapshot},${selectedEntry.stop.lon_snapshot}`
+                )}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-tealfold dark:text-tealfold-bright hover:underline"
+              >
+                Open in Google Maps
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
           </div>
-          <span>Tap a pin to inspect</span>
-        </div>
+        )}
       </div>
 
-      {/* Selected Stop Preview Pill */}
-      {selectedPoint && (
-        <div className="px-4 py-3 bg-tealfold/5 dark:bg-tealfold-bright/10 border-t border-stoneLine dark:border-night-border flex items-start justify-between gap-3">
-          <div className="min-w-0 space-y-0.5">
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-tealfold text-white text-[11px] font-bold shrink-0">
-                {selectedPoint.stopIndex + 1}
-              </span>
-              <p className="text-sm font-semibold text-ink dark:text-night-ink truncate">
-                {selectedPoint.stop.poi_name_snapshot}
-              </p>
-              {selectedPoint.stop.is_locked && (
-                <Lock className="w-3.5 h-3.5 text-terracotta dark:text-terracotta-bright shrink-0" />
-              )}
-            </div>
-            <p className="text-xs text-muted dark:text-night-muted">
-              {selectedPoint.stop.start_time_local
-                ? `${formatTime(selectedPoint.stop.start_time_local)}${
-                    selectedPoint.stop.end_time_local
-                      ? `–${formatTime(selectedPoint.stop.end_time_local)}`
-                      : ''
-                  } · `
-                : ''}
-              <span className="capitalize">{selectedPoint.stop.indoor_outdoor_snap}</span>
-              {' · '}
-              {formatLeg(
-                selectedPoint.stop.travel_from_prev_sec,
-                selectedPoint.stop.travel_mode_from_prev
-              )}
-            </p>
-          </div>
-          <a
-            href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-              `${selectedPoint.stop.lat_snapshot},${selectedPoint.stop.lon_snapshot}`
-            )}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-xs font-semibold text-tealfold dark:text-tealfold-bright hover:underline shrink-0 py-1"
-          >
-            Maps
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
-        </div>
-      )}
-
-      {/* Full Day Google Maps Deep Link */}
-      {fullDayMapsUrl && (
-        <div className="px-4 py-2.5 border-t border-stoneLine dark:border-night-border flex items-center justify-between gap-2">
-          <span className="text-xs text-muted dark:text-night-muted">
-            Offline SVG preview · works without signal
+      {/* Legend & Full Day Google Maps Directions Bar */}
+      <div className="px-4 py-2.5 border-t border-stoneLine dark:border-night-border bg-surface/90 dark:bg-night-surface/90 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-3 text-[11px] text-muted dark:text-night-muted">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-5 h-0.5 bg-tealfold dark:bg-tealfold-bright inline-block rounded" />
+            Walk
           </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-5 h-0 border-t-2 border-dashed border-tealfold dark:border-tealfold-bright inline-block" />
+            Transit / Drive
+          </span>
+        </div>
+
+        {fullDayMapsUrl ? (
           <a
             href={fullDayMapsUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-tealfold dark:text-tealfold-bright hover:underline min-h-[36px]"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-tealfold dark:text-tealfold-bright hover:underline min-h-[32px]"
           >
             <Navigation className="w-3.5 h-3.5" />
-            Open Day {(activeDayObj?.day_index ?? 0) + 1} in Google Maps
+            Open full day in Google Maps
           </a>
-        </div>
-      )}
+        ) : (
+          <span className="text-[11px] text-muted dark:text-night-muted">
+            Tap a pin to inspect
+          </span>
+        )}
+      </div>
     </div>
   );
 };

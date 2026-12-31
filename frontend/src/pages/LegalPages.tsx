@@ -217,6 +217,34 @@ export const AttributionsPage: React.FC = () => (
     </section>
 
     <section className="space-y-2">
+      <h2 className="text-base font-bold">OpenFreeMap &amp; OpenMapTiles</h2>
+      <p>
+        Interactive vector street maps and light/dark basemap styles are provided by OpenFreeMap using the OpenMapTiles schema and rendered with MapLibre GL JS (BSD-3-Clause).
+      </p>
+      <p className="text-xs text-muted dark:text-night-muted">
+        Vector map tiles by{' '}
+        <a
+          href="https://openfreemap.org"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-tealfold dark:text-tealfold-bright underline"
+        >
+          OpenFreeMap
+        </a>{' '}
+        · ©{' '}
+        <a
+          href="https://www.openmaptiles.org/"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-tealfold dark:text-tealfold-bright underline"
+        >
+          OpenMapTiles
+        </a>{' '}
+        (based on OpenStreetMap data).
+      </p>
+    </section>
+
+    <section className="space-y-2">
       <h2 className="text-base font-bold">Open-Meteo (CC BY 4.0)</h2>
       <p>
         Daily weather forecasts used for rain/heat alerts and weather-smart day swaps are provided by Open-Meteo.
