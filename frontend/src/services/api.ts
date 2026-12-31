@@ -1,210 +1,356 @@
-import axios from 'axios';
-import {
-  TripSession,
-  TripDetail,
-  TripCreateInput,
-  ChatResponsePayload,
-  DestinationAnalytics,
-  User,
-  AuthResponse,
+import axios, { type AxiosRequestConfig } from 'axios';
+import type {
+  AccountDeleteRequest,
+  AccountDeleteResponse,
+  ChecklistItemCreate,
+  ChecklistItemUpdate,
+  ConsentCreate,
+  ConsentResponse,
+  DestinationDetailResponse,
+  DestinationListItem,
+  PublicDeletionRequestCreate,
+  PublicDeletionRequestResponse,
+  PublicSharedTripResponse,
+  TokenResponse,
+  TripChecklistItemResponse,
+  TripCreate,
+  TripDetailResponse,
+  TripItemResponse,
+  TripItemUpdate,
+  TripRemixRequest,
+  TripResponse,
+  TripUpdate,
+  UserResponse,
+  WeatherSyncResponse,
 } from '../types';
+import { offlineStore } from './offlineStore';
 
-function resolveApiBaseUrl(): string {
-  const rawEnvUrl = (import.meta.env.VITE_API_URL || '').trim();
-  if (!rawEnvUrl) {
-    if (import.meta.env.DEV) {
-      return 'http://localhost:8000/api';
-    }
-    console.warn(
-      '[Dayfold] VITE_API_URL is not set in this production build; falling back to same-origin "/api".'
-    );
-    return '/api';
-  }
+const RAW_API_URL = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
 
-  // Strip any trailing slashes so URL joins never produce double slashes (e.g. //api/trips)
-  const normalized = rawEnvUrl.replace(/\/+$/, '');
-  return normalized.endsWith('/api') ? normalized : `${normalized}/api`;
+if (import.meta.env.PROD && !RAW_API_URL) {
+  console.warn(
+    '[Dayfold] VITE_API_URL is not set in production; API requests will target same-origin /api.'
+  );
 }
 
-const API_BASE_URL = resolveApiBaseUrl();
+const BASE_URL = RAW_API_URL ? `${RAW_API_URL}/api` : '/api';
 
-const apiClient = axios.create({
-  baseURL: API_BASE_URL,
+export const TOKEN_STORAGE_KEY = 'dayfold_token';
+export const USER_STORAGE_KEY = 'dayfold_user';
+export const GUEST_TRIPS_STORAGE_KEY = 'dayfold_guest_trip_ids';
+
+type UnauthorizedListener = () => void;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+export function onUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => unauthorizedListeners.delete(listener);
+}
+
+const api = axios.create({
+  baseURL: BASE_URL,
+  timeout: 45000,
   headers: {
     'Content-Type': 'application/json',
   },
-  timeout: 90000,
 });
 
-/**
- * Extracts a human-readable error message from a FastAPI/Axios error payload.
- * Prefers backend JSON `detail` (e.g. 502 or 429) over generic connection fallbacks.
- */
-export function extractApiErrorMessage(error: unknown, fallback: string): string {
-  if (axios.isAxiosError(error)) {
-    const data = error.response?.data as
-      | { detail?: unknown; message?: unknown; error?: unknown }
-      | string
-      | undefined;
-
-    if (data && typeof data === 'object') {
-      if (typeof data.detail === 'string' && data.detail.trim()) {
-        return data.detail.trim();
-      }
-      if (Array.isArray(data.detail) && data.detail.length > 0) {
-        const joined = data.detail
-          .map((item: unknown) => {
-            if (typeof item === 'string') return item;
-            if (item && typeof item === 'object' && 'msg' in item) {
-              return String((item as { msg?: unknown }).msg || '');
-            }
-            return '';
-          })
-          .filter(Boolean)
-          .join('; ');
-        if (joined) return joined;
-      }
-      if (typeof data.message === 'string' && data.message.trim()) {
-        return data.message.trim();
-      }
-    } else if (typeof data === 'string' && data.trim()) {
-      try {
-        const parsed = JSON.parse(data);
-        if (typeof parsed?.detail === 'string' && parsed.detail.trim()) {
-          return parsed.detail.trim();
-        }
-      } catch {
-        const trimmed = data.trim();
-        if (!trimmed.startsWith('<') && trimmed.length <= 300) {
-          return trimmed;
-        }
-      }
-    }
-
-    if (error.code === 'ECONNABORTED') {
-      return 'Request timed out while waiting for the AI provider. Please try again.';
-    }
-    if (error.response?.status === 429) {
-      return 'Rate limit exceeded. Please wait a moment before trying again.';
-    }
-    if (error.response?.status === 502) {
-      return 'The AI provider returned an invalid or empty response. Please try again.';
-    }
-  } else if (error instanceof Error && error.message.trim()) {
-    return error.message.trim();
+api.interceptors.request.use((config) => {
+  const token = localStorage.getItem(TOKEN_STORAGE_KEY);
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
   }
+  return config;
+});
 
-  return fallback;
-}
-
-// Axios Request Interceptor: Attach JWT Bearer Token
-apiClient.interceptors.request.use(
-  (config) => {
-    const token = localStorage.getItem('travel_planner_token');
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
-
-    return config;
-  },
-  (error) => Promise.reject(error)
-);
-
-// Axios Response Interceptor: Handle Unauthorized & Surface Backend Detail Messages
-apiClient.interceptors.response.use(
+api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
-      // Don't clear on login/register attempt failures
-      if (!error.config?.url?.includes('/auth/login') && !error.config?.url?.includes('/auth/register')) {
-        localStorage.removeItem('travel_planner_token');
-        localStorage.removeItem('travel_planner_user');
-        window.dispatchEvent(new Event('auth-unauthorized'));
-      }
-    }
+    const statusCode = error?.response?.status;
+    const reqUrl: string = error?.config?.url || '';
+    const isAuthCredentialCall =
+      reqUrl.includes('/auth/login') || reqUrl.includes('/auth/register');
 
-    const detail = error.response?.data?.detail;
-    if (typeof detail === 'string' && detail.trim()) {
-      error.message = detail.trim();
+    if (statusCode === 401 && !isAuthCredentialCall) {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+      localStorage.removeItem(USER_STORAGE_KEY);
+      unauthorizedListeners.forEach((fn) => fn());
     }
-
     return Promise.reject(error);
   }
 );
 
-export const apiService = {
-  // ================= Auth Endpoints =================
-  /**
-   * Registers a new tenant user.
-   */
-  async register(data: { email: string; password: string; name?: string; guest_trip_id?: string }): Promise<AuthResponse> {
-    const response = await apiClient.post<AuthResponse>('/auth/register', data);
-    return response.data;
-  },
+/**
+ * Helper to trigger a gentle notice when cold starts take longer than thresholdMs (default 3.5s).
+ */
+export async function withSlowRequestNotice<T>(
+  fn: () => Promise<T>,
+  onSlow: (isSlow: boolean) => void,
+  thresholdMs = 3500
+): Promise<T> {
+  let triggered = false;
+  const timer = window.setTimeout(() => {
+    triggered = true;
+    onSlow(true);
+  }, thresholdMs);
 
-  /**
-   * Authenticates user and returns JWT token.
-   */
-  async login(data: { email: string; password: string }): Promise<AuthResponse> {
-    const response = await apiClient.post<AuthResponse>('/auth/login', data);
-    return response.data;
-  },
+  try {
+    return await fn();
+  } finally {
+    window.clearTimeout(timer);
+    if (triggered) {
+      onSlow(false);
+    }
+  }
+}
 
-  /**
-   * Fetches current authenticated user profile.
-   */
-  async getMe(): Promise<User> {
-    const response = await apiClient.get<User>('/auth/me');
-    return response.data;
-  },
+export function extractErrorMessage(err: unknown, fallback = 'Something went wrong. Please try again.'): string {
+  if (axios.isAxiosError(err)) {
+    const detail = err.response?.data?.detail;
+    if (typeof detail === 'string' && detail.trim()) return detail;
+    if (Array.isArray(detail) && detail.length > 0 && detail[0]?.msg) {
+      return String(detail[0].msg);
+    }
+    if (!err.response && typeof navigator !== 'undefined' && !navigator.onLine) {
+      return 'You appear to be offline. Cached itineraries remain available.';
+    }
+  }
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
+}
 
-  // ================= Trip Endpoints =================
-  /**
-   * Fetches list of all trip planning sessions for the authenticated user.
-   */
-  async fetchTrips(): Promise<TripSession[]> {
-    const response = await apiClient.get<TripSession[]>('/trips');
-    return response.data;
-  },
+// --- Destinations ---
 
-  /**
-   * Fetches single trip session details including full chat history and destination analytics.
-   */
-  async getTrip(tripId: string): Promise<TripDetail> {
-    const response = await apiClient.get<TripDetail>(`/trips/${tripId}`);
-    return response.data;
-  },
+export async function listDestinations(): Promise<DestinationListItem[]> {
+  const { data } = await api.get<DestinationListItem[]>('/destinations');
+  void offlineStore.saveDestinations(data);
+  return data;
+}
 
-  /**
-   * Creates a new trip session.
-   */
-  async createTrip(data: TripCreateInput): Promise<TripDetail> {
-    const response = await apiClient.post<TripDetail>('/trips', data);
-    return response.data;
-  },
+export async function getDestination(slug: string): Promise<DestinationDetailResponse> {
+  const { data } = await api.get<DestinationDetailResponse>(
+    `/destinations/${encodeURIComponent(slug)}`
+  );
+  void offlineStore.saveDestinationDetail(data);
+  return data;
+}
 
-  /**
-   * Sends a user follow-up message for a trip session.
-   */
-  async sendMessage(tripId: string, message: string): Promise<ChatResponsePayload> {
-    const response = await apiClient.post<ChatResponsePayload>(`/trips/${tripId}/chat`, {
-      message,
-    });
-    return response.data;
-  },
+// --- Trips ---
 
-  /**
-   * Deletes a trip session and cascades removal of chat history and analytics.
-   */
-  async deleteTrip(tripId: string): Promise<void> {
-    await apiClient.delete(`/trips/${tripId}`);
-  },
+export async function createTrip(payload: TripCreate): Promise<TripDetailResponse> {
+  const { data } = await api.post<TripDetailResponse>('/trips', payload);
+  await offlineStore.saveTrip(data, 'synced');
+  return data;
+}
 
-  /**
-   * Fetches latest tourism analytics for a trip destination.
-   */
-  async getAnalytics(tripId: string): Promise<DestinationAnalytics> {
-    const response = await apiClient.get<DestinationAnalytics>(`/trips/${tripId}/analytics`);
-    return response.data;
-  },
-};
+export async function listTrips(): Promise<TripResponse[]> {
+  const { data } = await api.get<TripResponse[]>('/trips');
+  return data;
+}
+
+export async function getTrip(tripId: string): Promise<TripDetailResponse> {
+  const { data } = await api.get<TripDetailResponse>(
+    `/trips/${encodeURIComponent(tripId)}`
+  );
+  await offlineStore.saveTrip(data, 'synced');
+  return data;
+}
+
+export async function patchTrip(
+  tripId: string,
+  patch: TripUpdate
+): Promise<TripDetailResponse> {
+  const { data } = await api.patch<TripDetailResponse>(
+    `/trips/${encodeURIComponent(tripId)}`,
+    patch
+  );
+  await offlineStore.saveTrip(data, 'synced');
+  return data;
+}
+
+export async function deleteTrip(tripId: string): Promise<void> {
+  await api.delete(`/trips/${encodeURIComponent(tripId)}`);
+  await offlineStore.removeTrip(tripId);
+}
+
+export async function syncTripWeather(
+  tripId: string,
+  apply = false
+): Promise<WeatherSyncResponse> {
+  const { data } = await api.post<WeatherSyncResponse>(
+    `/trips/${encodeURIComponent(tripId)}/weather-sync`,
+    { apply },
+    { params: { apply } }
+  );
+  await offlineStore.saveTrip(data.trip, 'synced');
+  return data;
+}
+
+export async function patchTripItem(
+  tripId: string,
+  itemId: string,
+  patch: TripItemUpdate
+): Promise<TripItemResponse> {
+  const { data } = await api.patch<TripItemResponse>(
+    `/trips/${encodeURIComponent(tripId)}/items/${encodeURIComponent(itemId)}`,
+    patch
+  );
+  return data;
+}
+
+export async function addChecklistItem(
+  tripId: string,
+  payload: ChecklistItemCreate
+): Promise<TripChecklistItemResponse> {
+  const { data } = await api.post<TripChecklistItemResponse>(
+    `/trips/${encodeURIComponent(tripId)}/checklist`,
+    payload
+  );
+  return data;
+}
+
+export async function patchChecklistItem(
+  tripId: string,
+  itemId: string,
+  patch: ChecklistItemUpdate
+): Promise<TripChecklistItemResponse> {
+  const { data } = await api.patch<TripChecklistItemResponse>(
+    `/trips/${encodeURIComponent(tripId)}/checklist/${encodeURIComponent(itemId)}`,
+    patch
+  );
+  return data;
+}
+
+export async function deleteChecklistItem(
+  tripId: string,
+  itemId: string
+): Promise<void> {
+  await api.delete(
+    `/trips/${encodeURIComponent(tripId)}/checklist/${encodeURIComponent(itemId)}`
+  );
+}
+
+export async function downloadTripIcs(tripId: string, filenameSlug?: string | null): Promise<void> {
+  const config: AxiosRequestConfig = { responseType: 'blob' };
+  const res = await api.get<Blob>(
+    `/trips/${encodeURIComponent(tripId)}/export.ics`,
+    config
+  );
+  const blobUrl = window.URL.createObjectURL(res.data);
+  const link = document.createElement('a');
+  link.href = blobUrl;
+  link.download = `dayfold-${filenameSlug || tripId.slice(0, 8)}.ics`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(blobUrl);
+}
+
+/**
+ * Replays queued offline edits for a given trip once connectivity returns.
+ */
+export async function replayPendingOps(tripId: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+  const ops = await offlineStore.getPendingOps(tripId);
+  if (ops.length === 0) return false;
+
+  let replayedAny = false;
+  for (const op of ops) {
+    try {
+      if (op.kind === 'patch_item') {
+        await patchTripItem(op.tripId, op.itemId, op.patch);
+      } else if (op.kind === 'patch_checklist') {
+        await patchChecklistItem(op.tripId, op.itemId, op.patch);
+      } else if (op.kind === 'add_checklist') {
+        await addChecklistItem(op.tripId, { label: op.label, is_done: false });
+      } else if (op.kind === 'delete_checklist') {
+        await deleteChecklistItem(op.tripId, op.itemId);
+      }
+      await offlineStore.removePendingOp(op.id);
+      replayedAny = true;
+    } catch (err) {
+      if (axios.isAxiosError(err) && !err.response) {
+        // Still offline — stop replaying for now
+        break;
+      }
+      // Drop stale/invalid op (e.g. deleted item) so queue doesn't jam
+      await offlineStore.removePendingOp(op.id);
+    }
+  }
+  return replayedAny;
+}
+
+// --- Public Share & Remix ---
+
+export async function getSharedTrip(slug: string): Promise<PublicSharedTripResponse> {
+  const { data } = await api.get<PublicSharedTripResponse>(
+    `/share/${encodeURIComponent(slug)}`
+  );
+  return data;
+}
+
+export async function remixSharedTrip(
+  slug: string,
+  payload: TripRemixRequest
+): Promise<TripDetailResponse> {
+  const { data } = await api.post<TripDetailResponse>(
+    `/share/${encodeURIComponent(slug)}/remix`,
+    payload
+  );
+  await offlineStore.saveTrip(data, 'synced');
+  return data;
+}
+
+// --- Auth & Account Compliance ---
+
+export async function registerUser(payload: {
+  email: string;
+  password: string;
+  display_name?: string;
+  guest_trip_id?: string | null;
+  accepted_policies?: boolean;
+  policy_version?: string;
+  source_platform?: 'web' | 'ios' | 'android';
+}): Promise<TokenResponse> {
+  const { data } = await api.post<TokenResponse>('/auth/register', payload);
+  return data;
+}
+
+export async function loginUser(payload: {
+  email: string;
+  password: string;
+}): Promise<TokenResponse> {
+  const { data } = await api.post<TokenResponse>('/auth/login', payload);
+  return data;
+}
+
+export async function fetchCurrentUser(): Promise<UserResponse> {
+  const { data } = await api.get<UserResponse>('/auth/me');
+  return data;
+}
+
+export async function logConsent(payload: ConsentCreate): Promise<ConsentResponse> {
+  const { data } = await api.post<ConsentResponse>('/auth/consent', payload);
+  return data;
+}
+
+export async function deleteAccount(
+  payload: AccountDeleteRequest
+): Promise<AccountDeleteResponse> {
+  const { data } = await api.delete<AccountDeleteResponse>('/auth/account', {
+    data: payload,
+  });
+  return data;
+}
+
+export async function submitPublicDeletionRequest(
+  payload: PublicDeletionRequestCreate
+): Promise<PublicDeletionRequestResponse> {
+  const { data } = await api.post<PublicDeletionRequestResponse>(
+    '/account/deletion-request',
+    payload
+  );
+  return data;
+}
+
+export default api;

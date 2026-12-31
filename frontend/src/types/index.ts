@@ -1,111 +1,322 @@
-export interface User {
+export type Pace = 'relaxed' | 'balanced' | 'packed';
+export type TransportMode = 'walking' | 'transit' | 'driving' | 'mixed';
+export type ItemStatus = 'planned' | 'visited' | 'skipped';
+export type IndoorBias = 'auto' | 'more_indoor' | 'more_outdoor';
+export type ThemePreference = 'system' | 'light' | 'dark';
+
+export interface WeatherSummary {
+  forecast_date?: string;
+  temp_max_c?: number;
+  temp_min_c?: number;
+  precip_mm?: number;
+  precip_prob_pct?: number;
+  weather_code?: number | null;
+  wind_max_kph?: number;
+  is_rain_heavy?: boolean;
+  is_extreme_heat?: boolean;
+  is_seasonal_baseline?: boolean;
+  condition_label?: string;
+  weather_badge?: string;
+}
+
+export interface DestinationListItem {
+  slug: string;
+  name: string;
+  country_code: string;
+  admin_region: string | null;
+  timezone: string;
+  center_lat: number;
+  center_lon: number;
+  poi_count: number;
+  is_solo_enabled: boolean;
+}
+
+export interface DestinationDetailResponse extends DestinationListItem {
+  default_radius_m: number;
+  category_counts: Record<string, number>;
+  weather_preview: WeatherSummary[];
+}
+
+export interface TripPreferences {
+  interests?: string[];
+  avoid_categories?: string[];
+  indoor_bias?: IndoorBias;
+  notes?: string;
+  [key: string]: unknown;
+}
+
+export interface TripCreate {
+  destination_slug?: string;
+  destination_id?: string;
+  start_date: string;
+  end_date: string;
+  pace: Pace;
+  transport_mode: TransportMode;
+  title?: string;
+  preferences?: TripPreferences;
+  apply_weather_swaps?: boolean;
+  seed?: number;
+}
+
+export interface TripUpdate {
+  title?: string;
+  is_public_share?: boolean;
+  notes?: string;
+  client_rev?: number;
+}
+
+export interface TripItemUpdate {
+  is_locked?: boolean;
+  status?: ItemStatus;
+  user_note?: string;
+  position?: number;
+}
+
+export interface ChecklistItemCreate {
+  label: string;
+  is_done?: boolean;
+}
+
+export interface ChecklistItemUpdate {
+  label?: string;
+  is_done?: boolean;
+}
+
+export interface WeatherSwapDiffItem {
+  from_day_index: number;
+  to_day_index: number;
+  from_date: string;
+  to_date: string;
+  reason: string;
+  before_indoor_ratios: Record<string, number>;
+  after_indoor_ratios: Record<string, number>;
+  note: string;
+}
+
+export interface DayMetricsResponse {
+  total_travel_min: number;
+  total_distance_km: number;
+  indoor_ratio: number;
+  stop_count: number;
+  area_label: string;
+  weather_badge: string;
+}
+
+export interface TripMetricsResponse {
+  route_efficiency_score: number;
+  total_distance_km: number;
+  total_travel_min: number;
+  outdoor_days: number;
+  indoor_days: number;
+  total_stops: number;
+  packing_checklist: string[];
+}
+
+export interface TripItemResponse {
   id: string;
-  email: string;
-  name?: string;
-  created_at: string;
+  trip_day_id: string;
+  poi_id: string | null;
+  poi_name_snapshot: string;
+  category_snapshot: string;
+  indoor_outdoor_snap: string;
+  lat_snapshot: number;
+  lon_snapshot: number;
+  position: number;
+  start_time_local: string | null;
+  end_time_local: string | null;
+  travel_from_prev_sec: number | null;
+  travel_mode_from_prev: string | null;
+  is_locked: boolean;
+  status: ItemStatus | string;
+  user_note: string | null;
   updated_at: string;
 }
 
-export interface AuthResponse {
-  access_token: string;
-  token_type: string;
-  user: User;
-}
-
-export interface FlightOption {
-  id?: string;
-  airline: string;
-  flight_number?: string;
-  departure: string;
-  arrival: string;
-  duration?: string;
-  stops?: string;
-  price: string;
-  link?: string;
-  booking_url?: string;
-  cabin?: string;
-  tag?: string;
-  origin?: string;
-  destination?: string;
-  date?: string;
-}
-
-export interface Message {
+export interface TripDayResponse {
   id: string;
   trip_id: string;
-  role: 'user' | 'assistant' | 'system';
-  content: string;
-  flight_data?: FlightOption[];
-  meta?: {
-    type?: string;
-    weather_report?: string;
-    flight_data?: FlightOption[];
-    [key: string]: any;
-  };
-  created_at: string;
+  day_index: number;
+  trip_date: string;
+  cluster_lat: number | null;
+  cluster_lon: number | null;
+  area_label: string | null;
+  indoor_ratio: number | string | null;
+  weather_summary_json: WeatherSummary | null;
+  swapped_from_day_index: number | null;
+  weather_swap_note: string | null;
+  notes: string | null;
+  updated_at: string;
+  metrics: DayMetricsResponse | null;
+  items: TripItemResponse[];
 }
 
-export interface DestinationAnalytics {
+export interface TripChecklistItemResponse {
   id: string;
   trip_id: string;
-  destination: string;
-  visitors?: string;
-  growth?: string;
-  satisfaction?: string;
-  top_demographic?: string;
-  best_month?: string;
-  raw_data?: Record<string, any>;
-  created_at: string;
+  label: string;
+  source: 'weather_auto' | 'user' | string;
+  is_done: boolean;
   updated_at: string;
 }
 
-export interface TripSession {
+export interface TripResponse {
   id: string;
-  user_id?: string;
-  is_guest?: boolean;
+  user_id: string | null;
+  is_guest: boolean;
+  destination_id: string;
   title: string;
-  destination?: string;
-  raw_destination?: string;
-  origin_city?: string;
-  traveler_name?: string;
+  start_date: string;
+  end_date: string;
+  pace: Pace | string;
+  transport_mode: TransportMode | string;
+  preferences: TripPreferences;
+  solver_version: string;
+  share_slug: string | null;
+  is_public_share: boolean;
+  forked_from_trip_id: string | null;
+  fork_count: number;
+  last_weather_sync_at: string | null;
+  client_rev: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TripDetailResponse extends TripResponse {
+  destination_slug: string | null;
+  destination_name: string | null;
+  notes: string | null;
+  metrics: TripMetricsResponse | null;
+  weather_swap_preview: WeatherSwapDiffItem[];
+  days: TripDayResponse[];
+  checklist_items: TripChecklistItemResponse[];
+}
+
+export interface WeatherSyncResponse {
+  trip_id: string;
+  applied: boolean;
+  client_rev: number;
+  swap_diff: WeatherSwapDiffItem[];
+  trip: TripDetailResponse;
+}
+
+export interface PublicDestinationSummary {
+  slug: string;
+  name: string;
+  country_code: string;
+  timezone: string;
+  center_lat: number;
+  center_lon: number;
+}
+
+export interface PublicTripItemResponse {
+  position: number;
+  poi_name_snapshot: string;
+  category_snapshot: string;
+  indoor_outdoor_snap: string;
+  lat_snapshot: number;
+  lon_snapshot: number;
+  start_time_local: string | null;
+  end_time_local: string | null;
+  travel_from_prev_sec: number | null;
+  travel_mode_from_prev: string | null;
+  status: string;
+}
+
+export interface PublicTripDayResponse {
+  day_index: number;
+  trip_date: string;
+  cluster_lat: number | null;
+  cluster_lon: number | null;
+  area_label: string | null;
+  indoor_ratio: number | null;
+  weather_summary_json: WeatherSummary | null;
+  swapped_from_day_index: number | null;
+  weather_swap_note: string | null;
+  metrics: DayMetricsResponse;
+  items: PublicTripItemResponse[];
+}
+
+export interface PublicSharedTripResponse {
+  share_slug: string;
+  title: string;
+  destination: PublicDestinationSummary;
+  start_date: string;
+  end_date: string;
+  pace: string;
+  transport_mode: string;
+  solver_version: string;
+  fork_count: number;
+  metrics: TripMetricsResponse;
+  days: PublicTripDayResponse[];
+  attribution: string;
+}
+
+export interface TripRemixRequest {
   start_date?: string;
-  duration: number;
-  budget: string;
-  travel_type: string;
-  group_size: number;
-  children_ages?: string;
-  interests: string[];
-  dietary_restrictions: string[];
+  end_date?: string;
+  pace?: Pace;
+  transport_mode?: TransportMode;
+  title?: string;
+  seed?: number;
+}
+
+export interface UserResponse {
+  id: string;
+  email: string | null;
+  display_name: string;
+  handle: string | null;
+  role: string;
   status: string;
   created_at: string;
   updated_at: string;
 }
 
-export interface TripDetail extends TripSession {
-  messages: Message[];
-  analytics?: DestinationAnalytics;
+export interface TokenResponse {
+  access_token: string;
+  token_type: string;
+  user: UserResponse;
 }
 
-export interface TripCreateInput {
-  traveler_name: string;
-  raw_destination: string;
-  origin_city?: string;
-  title?: string;
-  start_date?: string;
-  duration: number;
-  budget: string;
-  travel_type: string;
-  group_size: number;
-  children_ages?: string;
-  interests: string[];
-  dietary_restrictions: string[];
+export type ConsentType =
+  | 'tos'
+  | 'privacy_policy'
+  | 'community_guidelines'
+  | 'age_18_plus_attestation'
+  | 'solo_matching_opt_in'
+  | 'push_notifications';
+
+export interface ConsentCreate {
+  consent_type: ConsentType;
+  policy_version?: string;
+  source_platform?: 'web' | 'ios' | 'android';
 }
 
-export interface ChatResponsePayload {
-  response: string;
-  content?: string;
-  flight_data?: FlightOption[];
-  message: Message;
-  analytics?: DestinationAnalytics;
+export interface ConsentResponse {
+  id: string;
+  consent_type: string;
+  policy_version: string;
+  source_platform: string;
+  accepted_at: string;
 }
 
+export interface AccountDeleteRequest {
+  password?: string;
+  confirm_text: string;
+  requested_via?: 'in_app_ios' | 'in_app_android' | 'web_form';
+}
+
+export interface AccountDeleteResponse {
+  status: string;
+  deletion_request_id: string;
+  message: string;
+}
+
+export interface PublicDeletionRequestCreate {
+  email: string;
+  notes?: string;
+}
+
+export interface PublicDeletionRequestResponse {
+  status: string;
+  message: string;
+}

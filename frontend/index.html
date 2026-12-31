@@ -2,26 +2,38 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🌍</text></svg>" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>Dayfold — Travel Planner</title>
+    <title>Dayfold — Smart Itinerary Planner</title>
+    <meta name="description" content="Weather-aware, offline-ready travel planner that folds your days around geography and walk time." />
+    <meta name="theme-color" content="#F8F7F4" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0C1116" media="(prefers-color-scheme: dark)" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Dayfold" />
+    <link rel="icon" type="image/svg+xml" href="/icons/favicon.svg" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <script>
-      (function() {
+      (function () {
         try {
-          var saved = localStorage.getItem('travel_planner_theme');
-          var isDark = saved ? saved === 'dark' : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
-          if (isDark) {
-            document.documentElement.classList.add('dark');
-          } else {
-            document.documentElement.classList.remove('dark');
+          var pref = localStorage.getItem('dayfold_theme');
+          if (!pref) {
+            var legacy = localStorage.getItem('travel_planner_theme');
+            if (legacy === 'dark' || legacy === 'light') {
+              pref = legacy;
+              localStorage.setItem('dayfold_theme', legacy);
+            } else {
+              pref = 'system';
+            }
           }
+          var systemDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isDark = pref === 'dark' || (pref === 'system' && systemDark);
+          document.documentElement.classList.toggle('dark', isDark);
         } catch (e) {}
       })();
     </script>
   </head>
-  <body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased font-sans">
+  <body class="bg-paper text-ink dark:bg-night dark:text-night-ink antialiased font-sans">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -68,6 +70,17 @@ def parse_uuid(value: Optional[Union[str, uuid.UUID]]) -> Optional[uuid.UUID]:
         return uuid.UUID(str(value))
     except (ValueError, TypeError, AttributeError):
         return None
+
+
+def hash_user_id(user_id: Union[uuid.UUID, str]) -> str:
+    """
+    Produces a deterministic 64-character hex HMAC-SHA256 audit hash keyed by the
+    active application secret so compliance/moderation records survive deletion
+    without retaining PII or raw user IDs.
+    """
+    secret_bytes = _get_secret_key().encode("utf-8")
+    normalized = str(user_id).strip().lower().encode("utf-8")
+    return hmac.new(secret_bytes, normalized, hashlib.sha256).hexdigest()
 
 
 def create_access_token(
