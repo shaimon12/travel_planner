@@ -2,16 +2,30 @@ import axios, { type AxiosRequestConfig } from 'axios';
 import type {
   AccountDeleteRequest,
   AccountDeleteResponse,
+  BlockCreate,
+  BlockedUserResponse,
   ChecklistItemCreate,
   ChecklistItemUpdate,
   ConsentCreate,
   ConsentResponse,
   DestinationDetailResponse,
   DestinationListItem,
+  HangoutCreate,
+  HangoutListResponse,
+  HangoutResponse,
+  KeywordFilterResponse,
+  MySafetyReportItem,
   PublicDeletionRequestCreate,
   PublicDeletionRequestResponse,
   PublicSharedTripResponse,
+  SafetyReportCreate,
+  SafetyReportResponse,
+  SoloOnboardingRequest,
+  SoloProfileResponse,
+  SoloProfileUpdate,
   TokenResponse,
+  TravelIntentWindowCreate,
+  TravelIntentWindowResponse,
   TripChecklistItemResponse,
   TripCreate,
   TripDetailResponse,
@@ -350,6 +364,115 @@ export async function submitPublicDeletionRequest(
     '/account/deletion-request',
     payload
   );
+  return data;
+}
+
+// --- Solo Meetups & Double-Blind Overlap ---
+
+export async function getSoloProfile(): Promise<SoloProfileResponse> {
+  const { data } = await api.get<SoloProfileResponse>('/solo/profile');
+  return data;
+}
+
+export async function completeSoloOnboarding(
+  payload: SoloOnboardingRequest
+): Promise<SoloProfileResponse> {
+  const { data } = await api.post<SoloProfileResponse>('/solo/onboarding', payload);
+  return data;
+}
+
+export async function updateSoloProfile(
+  patch: SoloProfileUpdate
+): Promise<SoloProfileResponse> {
+  const { data } = await api.patch<SoloProfileResponse>('/solo/profile', patch);
+  return data;
+}
+
+export async function listTravelWindows(): Promise<TravelIntentWindowResponse[]> {
+  const { data } = await api.get<TravelIntentWindowResponse[]>('/solo/windows');
+  return data;
+}
+
+export async function createTravelWindow(
+  payload: TravelIntentWindowCreate
+): Promise<TravelIntentWindowResponse> {
+  const { data } = await api.post<TravelIntentWindowResponse>('/solo/windows', payload);
+  return data;
+}
+
+export async function deleteTravelWindow(windowId: string): Promise<void> {
+  await api.delete(`/solo/windows/${encodeURIComponent(windowId)}`);
+}
+
+export async function listPublicHangouts(
+  destinationSlug: string
+): Promise<HangoutListResponse> {
+  const { data } = await api.get<HangoutListResponse>('/solo/hangouts', {
+    params: { destination_slug: destinationSlug },
+  });
+  return data;
+}
+
+export async function createPublicHangout(
+  payload: HangoutCreate
+): Promise<HangoutResponse> {
+  const { data } = await api.post<HangoutResponse>('/solo/hangouts', payload);
+  return data;
+}
+
+export async function joinPublicHangout(hangoutId: string): Promise<HangoutResponse> {
+  const { data } = await api.post<HangoutResponse>(
+    `/solo/hangouts/${encodeURIComponent(hangoutId)}/join`
+  );
+  return data;
+}
+
+export async function leavePublicHangout(hangoutId: string): Promise<HangoutResponse> {
+  const { data } = await api.post<HangoutResponse>(
+    `/solo/hangouts/${encodeURIComponent(hangoutId)}/leave`
+  );
+  return data;
+}
+
+// --- Trust & Safety ---
+
+export async function listBlockedUsers(): Promise<BlockedUserResponse[]> {
+  const { data } = await api.get<BlockedUserResponse[]>('/safety/blocks');
+  return data;
+}
+
+export async function blockUser(payload: BlockCreate): Promise<BlockedUserResponse> {
+  const { data } = await api.post<BlockedUserResponse>('/safety/blocks', payload);
+  return data;
+}
+
+export async function unblockUser(blockedUserId: string): Promise<void> {
+  await api.delete(`/safety/blocks/${encodeURIComponent(blockedUserId)}`);
+}
+
+export async function listKeywordFilters(): Promise<KeywordFilterResponse[]> {
+  const { data } = await api.get<KeywordFilterResponse[]>('/safety/keywords');
+  return data;
+}
+
+export async function addKeywordFilter(keyword: string): Promise<KeywordFilterResponse> {
+  const { data } = await api.post<KeywordFilterResponse>('/safety/keywords', { keyword });
+  return data;
+}
+
+export async function deleteKeywordFilter(filterId: string): Promise<void> {
+  await api.delete(`/safety/keywords/${encodeURIComponent(filterId)}`);
+}
+
+export async function submitSafetyReport(
+  payload: SafetyReportCreate
+): Promise<SafetyReportResponse> {
+  const { data } = await api.post<SafetyReportResponse>('/safety/reports', payload);
+  return data;
+}
+
+export async function listMySafetyReports(): Promise<MySafetyReportItem[]> {
+  const { data } = await api.get<MySafetyReportItem[]>('/safety/reports/mine');
   return data;
 }
 

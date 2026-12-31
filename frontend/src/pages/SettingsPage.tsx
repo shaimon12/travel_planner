@@ -11,17 +11,24 @@ import {
   Mail,
   Monitor,
   Moon,
+  PauseCircle,
   Shield,
   Sun,
   Trash2,
   User as UserIcon,
+  Users,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { offlineStore } from '../services/offlineStore';
-import { deleteAccount, extractErrorMessage } from '../services/api';
-import type { ThemePreference } from '../types';
+import {
+  deleteAccount,
+  extractErrorMessage,
+  getSoloProfile,
+  updateSoloProfile,
+} from '../services/api';
+import type { SoloProfileResponse, ThemePreference } from '../types';
 
 export const SettingsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -36,6 +43,11 @@ export const SettingsPage: React.FC = () => {
   });
   const [clearingCache, setClearingCache] = useState(false);
   const [cacheMessage, setCacheMessage] = useState<string | null>(null);
+
+  // Solo Matching status
+  const [soloProfile, setSoloProfile] = useState<SoloProfileResponse | null>(null);
+  const [soloLoading, setSoloLoading] = useState(false);
+  const [soloBusy, setSoloBusy] = useState(false);
 
   // Inline Delete Account Modal
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
@@ -52,6 +64,50 @@ export const SettingsPage: React.FC = () => {
   useEffect(() => {
     void refreshStorage();
   }, []);
+
+  useEffect(() => {
+    if (!user) {
+      setSoloProfile(null);
+      return;
+    }
+    let active = true;
+    setSoloLoading(true);
+    getSoloProfile()
+      .then((prof) => {
+        if (active) setSoloProfile(prof);
+      })
+      .catch(() => {
+        if (active) setSoloProfile(null);
+      })
+      .finally(() => {
+        if (active) setSoloLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user]);
+
+  const handleQuickPauseSolo = async () => {
+    if (!soloProfile) return;
+    setSoloBusy(true);
+    try {
+      const updated = await updateSoloProfile({
+        is_enabled: false,
+        visibility_status: 'paused',
+      });
+      setSoloProfile(updated);
+    } finally {
+      setSoloBusy(false);
+    }
+  };
+
+  const soloStatusLabel = !soloProfile
+    ? 'Off'
+    : soloProfile.is_enabled && soloProfile.visibility_status === 'active'
+      ? 'Active'
+      : soloProfile.is_18_plus
+        ? 'Paused'
+        : 'Off';
 
   const handleClearCache = async () => {
     const ok = window.confirm(
@@ -163,6 +219,81 @@ export const SettingsPage: React.FC = () => {
             >
               <LogIn className="w-4 h-4" />
               Sign In / Create Account
+            </Link>
+          </div>
+        )}
+      </section>
+
+      {/* Solo Meetups & 18+ Status */}
+      <section className="rounded-2xl bg-surface dark:bg-night-surface border border-stoneLine dark:border-night-border shadow-card p-5 space-y-3">
+        <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-muted dark:text-night-muted">
+          <Users className="w-4 h-4" />
+          Solo Meetups
+        </div>
+        {user ? (
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-sm font-semibold text-ink dark:text-night-ink">
+                  Solo Matching:{' '}
+                  <span
+                    className={
+                      soloStatusLabel === 'Active'
+                        ? 'text-tealfold dark:text-tealfold-bright'
+                        : 'text-muted dark:text-night-muted'
+                    }
+                  >
+                    {soloLoading ? 'Checking…' : soloStatusLabel}
+                  </span>
+                </p>
+                {!soloLoading && soloProfile && (
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-paper dark:bg-night border border-stoneLine dark:border-night-border text-muted dark:text-night-muted">
+                    {soloProfile.is_18_plus ? '18+ Verified' : '18+ Not Verified'}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-muted dark:text-night-muted">
+                Opt-in city &amp; date overlap waitlist. Never tracks hotels or live GPS.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {soloStatusLabel === 'Active' && (
+                <button
+                  type="button"
+                  disabled={soloBusy}
+                  onClick={() => void handleQuickPauseSolo()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-stoneLine dark:border-night-border bg-paper dark:bg-night hover:border-amberfold px-3.5 py-2.5 text-xs font-semibold text-ink dark:text-night-ink transition min-h-[42px]"
+                >
+                  <PauseCircle className="w-4 h-4 text-amberfold" />
+                  {soloBusy ? 'Pausing…' : 'Pause'}
+                </button>
+              )}
+              <Link
+                to="/meetups"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-stoneLine dark:border-night-border bg-paper dark:bg-night hover:border-tealfold px-4 py-2.5 text-xs font-semibold text-ink dark:text-night-ink transition min-h-[42px]"
+              >
+                Manage Solo Meetups
+                <ChevronRight className="w-4 h-4 text-muted" />
+              </Link>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-ink dark:text-night-ink">
+                Solo Matching: Off
+              </p>
+              <p className="text-xs text-muted dark:text-night-muted">
+                Sign in and verify 18+ to join a double-blind city waitlist.
+              </p>
+            </div>
+            <Link
+              to="/meetups"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-stoneLine dark:border-night-border bg-paper dark:bg-night hover:border-tealfold px-4 py-2.5 text-xs font-semibold text-ink dark:text-night-ink transition min-h-[42px]"
+            >
+              Learn More
+              <ChevronRight className="w-4 h-4 text-muted" />
             </Link>
           </div>
         )}

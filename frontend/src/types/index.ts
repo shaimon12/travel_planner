@@ -320,3 +320,176 @@ export interface PublicDeletionRequestResponse {
   status: string;
   message: string;
 }
+
+// --- Solo Meetups & Double-Blind Overlap ---
+
+export type DMPreference = 'after_shared_hangout' | 'mutual_opt_in' | 'disabled';
+export type VisibilityStatus = 'active' | 'paused' | 'shadow_hidden';
+export type OverlapState = 'below_threshold' | 'threshold_met';
+export type HangoutCategory = 'coffee' | 'walk' | 'museum' | 'food' | 'daytrip' | 'other';
+
+export interface SoloProfileResponse {
+  user_id: string;
+  is_18_plus: boolean;
+  age_verification_method: string | null;
+  age_verified_at: string | null;
+  is_enabled: boolean;
+  bio_short: string | null;
+  languages: string[];
+  travel_style_tags: string[];
+  dm_preference: DMPreference | string;
+  visibility_status: VisibilityStatus | string;
+  updated_at: string | null;
+}
+
+export interface SoloOnboardingRequest {
+  confirm_18_plus: boolean;
+  accept_community_guidelines: boolean;
+  policy_version?: string;
+  source_platform?: 'web' | 'ios' | 'android';
+  bio_short?: string | null;
+  languages?: string[];
+  travel_style_tags?: string[];
+  dm_preference?: DMPreference;
+}
+
+export interface SoloProfileUpdate {
+  is_enabled?: boolean;
+  bio_short?: string | null;
+  languages?: string[];
+  travel_style_tags?: string[];
+  dm_preference?: DMPreference;
+  visibility_status?: 'active' | 'paused';
+}
+
+export interface TravelIntentWindowCreate {
+  destination_slug: string;
+  start_date: string;
+  end_date: string;
+  trip_id?: string | null;
+  notify_on_threshold?: boolean;
+}
+
+export interface TravelIntentWindowResponse {
+  id: string;
+  destination_id: string;
+  destination_slug: string;
+  destination_name: string;
+  is_solo_enabled: boolean;
+  trip_id: string | null;
+  start_date: string;
+  end_date: string;
+  opt_in_matching: boolean;
+  notify_on_threshold: boolean;
+  status: string;
+  created_at: string;
+  overlap_state: OverlapState;
+  anonymized_count: number | null;
+  threshold: number;
+  display_label: string;
+}
+
+export interface HangoutCreate {
+  destination_slug: string;
+  title: string;
+  description?: string | null;
+  category: HangoutCategory;
+  public_venue_name: string;
+  meeting_area_label: string;
+  venue_lat?: number | null;
+  venue_lon?: number | null;
+  starts_at: string;
+  ends_at: string;
+  max_attendees: number;
+}
+
+export interface HangoutResponse {
+  id: string;
+  destination_id: string;
+  destination_slug: string;
+  destination_name: string;
+  creator_user_id: string | null;
+  host_display_name: string;
+  title: string;
+  description: string | null;
+  category: HangoutCategory | string;
+  public_venue_name: string;
+  meeting_area_label: string;
+  venue_lat: number | null;
+  venue_lon: number | null;
+  starts_at: string;
+  ends_at: string;
+  max_attendees: number;
+  attendee_count: number;
+  is_joined: boolean;
+  is_host: boolean;
+  status: string;
+  created_at: string;
+}
+
+export interface HangoutListResponse {
+  destination_slug: string;
+  destination_name: string;
+  destination_solo_enabled: boolean;
+  hangouts: HangoutResponse[];
+}
+
+// --- Trust & Safety ---
+
+export type ReportTargetType = 'user' | 'hangout' | 'message' | 'solo_profile';
+export type ReportReason =
+  | 'csae_suspected'
+  | 'underage_user'
+  | 'harassment'
+  | 'hate_or_explicit'
+  | 'unsafe_meetup'
+  | 'spam_scam'
+  | 'impersonation'
+  | 'other';
+
+export interface BlockCreate {
+  blocked_user_id?: string;
+  handle?: string;
+}
+
+export interface BlockedUserResponse {
+  blocked_user_id: string;
+  display_name: string;
+  handle: string | null;
+  created_at: string;
+  locked_dm_threads?: number;
+}
+
+export interface KeywordFilterResponse {
+  id: string;
+  keyword: string;
+  created_at: string;
+}
+
+export interface SafetyReportCreate {
+  target_type: ReportTargetType;
+  target_id: string;
+  reason: ReportReason;
+  reporter_notes?: string;
+  reported_user_id?: string;
+}
+
+export interface SafetyReportResponse {
+  id: string;
+  target_type: string;
+  target_id: string;
+  reason: string;
+  severity: string;
+  status: string;
+  sla_due_at: string | null;
+  created_at: string;
+}
+
+export interface MySafetyReportItem {
+  id: string;
+  target_type: string;
+  reason: string;
+  severity: string;
+  status: string;
+  created_at: string;
+}

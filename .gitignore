@@ -10,6 +10,8 @@ secrets.toml
 
 # === Database ===
 *.db
+*.local_dev.db
+.local_dev.db*
 *.sqlite
 *.sqlite3
 
