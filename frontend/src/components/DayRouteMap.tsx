@@ -101,7 +101,8 @@ class MapLoadErrorBoundary extends React.Component<
     return { hasError: true };
   }
 
-  componentDidCatch(): void {
+  componentDidCatch(error: Error): void {
+    console.warn('[Dayfold Map]', error);
     this.props.onError();
   }
 

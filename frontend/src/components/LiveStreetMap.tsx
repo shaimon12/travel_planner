@@ -3,8 +3,10 @@ import {
   LngLatBounds,
   Map as MapLibreMap,
   Marker,
+  setWorkerUrl,
   type GeoJSONSource,
 } from 'maplibre-gl';
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { LocateFixed, MapPin, Minus, Plus } from 'lucide-react';
 import {
@@ -12,6 +14,8 @@ import {
   type RouteMapDay,
   type RouteStopEntry,
 } from './OfflineRouteSvg';
+
+setWorkerUrl(workerUrl);
 
 const STYLE_LIGHT = 'https://tiles.openfreemap.org/styles/liberty';
 const STYLE_DARK = 'https://tiles.openfreemap.org/styles/dark';
@@ -155,19 +159,35 @@ const LiveStreetMap: React.FC<LiveStreetMapProps> = ({
   onStyleErrorRef.current = onStyleError;
 
   const styleLoadedRef = useRef(false);
+  const mapLoadedRef = useRef(false);
   const switchingStyleRef = useRef(false);
   const reportedErrorRef = useRef(false);
+  const loadTimerRef = useRef<number | null>(null);
   const currentStyleUrlRef = useRef<string>(
     resolvedTheme === 'dark' ? STYLE_DARK : STYLE_LIGHT
   );
   const initialFitDoneRef = useRef(false);
   const pendingFitRef = useRef(false);
 
-  const reportFatalError = useCallback(() => {
-    if (reportedErrorRef.current) return;
-    reportedErrorRef.current = true;
-    onStyleErrorRef.current();
+  const clearLoadTimer = useCallback(() => {
+    if (loadTimerRef.current !== null) {
+      window.clearTimeout(loadTimerRef.current);
+      loadTimerRef.current = null;
+    }
   }, []);
+
+  const reportFatalError = useCallback(
+    (err?: unknown) => {
+      clearLoadTimer();
+      if (err !== undefined) {
+        console.warn('[Dayfold Map]', err);
+      }
+      if (reportedErrorRef.current) return;
+      reportedErrorRef.current = true;
+      onStyleErrorRef.current();
+    },
+    [clearLoadTimer]
+  );
 
   const syncRouteLayers = useCallback((map: MapLibreMap) => {
     if (!map || !map.isStyleLoaded()) return;
@@ -304,9 +324,16 @@ const LiveStreetMap: React.FC<LiveStreetMapProps> = ({
 
     reportedErrorRef.current = false;
     styleLoadedRef.current = false;
+    mapLoadedRef.current = false;
     switchingStyleRef.current = false;
     initialFitDoneRef.current = false;
     pendingFitRef.current = false;
+    clearLoadTimer();
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      reportFatalError('Browser is offline; falling back to offline map preview');
+      return;
+    }
 
     const initialStyle = themeRef.current === 'dark' ? STYLE_DARK : STYLE_LIGHT;
     currentStyleUrlRef.current = initialStyle;
@@ -328,24 +355,29 @@ const LiveStreetMap: React.FC<LiveStreetMapProps> = ({
         dragRotate: false,
         pitchWithRotate: false,
       });
-    } catch {
-      reportFatalError();
+    } catch (err) {
+      reportFatalError(err);
       return;
     }
 
     mapRef.current = map;
 
-    // Failsafe timeout if vector style fails to load (e.g. blocked network / captive portal)
-    const styleTimer = window.setTimeout(() => {
-      if (!styleLoadedRef.current) {
-        reportFatalError();
+    // Failsafe timeout if the map fails to emit 'load' (e.g. blocked network / captive portal)
+    loadTimerRef.current = window.setTimeout(() => {
+      loadTimerRef.current = null;
+      if (!mapLoadedRef.current) {
+        reportFatalError(
+          `Map failed to emit 'load' within ${INITIAL_STYLE_TIMEOUT_MS}ms for style ${currentStyleUrlRef.current}`
+        );
       }
     }, INITIAL_STYLE_TIMEOUT_MS);
 
     const handleStyleLoad = () => {
-      window.clearTimeout(styleTimer);
       styleLoadedRef.current = true;
-      switchingStyleRef.current = false;
+      if (switchingStyleRef.current) {
+        switchingStyleRef.current = false;
+        clearLoadTimer();
+      }
       setStyleReady(true);
       syncRouteLayers(map);
       map.resize();
@@ -362,23 +394,50 @@ const LiveStreetMap: React.FC<LiveStreetMapProps> = ({
     };
 
     const handleMapLoad = () => {
+      mapLoadedRef.current = true;
+      clearLoadTimer();
       map.resize();
       syncRouteLayers(map);
     };
 
-    const handleMapError = (evt: { error?: { message?: string; status?: number } }) => {
-      // Trigger offline SVG fallback if initial style or theme-switch style fails to load
-      if (!styleLoadedRef.current || switchingStyleRef.current) {
-        window.clearTimeout(styleTimer);
+    const handleMapError = (evt: {
+      error?: { name?: string; message?: string; status?: number; url?: string };
+      sourceId?: string;
+      tile?: unknown;
+    }) => {
+      const err = evt?.error;
+      console.warn('[Dayfold Map]', err ?? evt);
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         reportFatalError();
         return;
       }
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        reportFatalError();
+
+      const errName = typeof err?.name === 'string' ? err.name : '';
+      const errMessage = typeof err?.message === 'string' ? err.message : '';
+      const errUrl = typeof err?.url === 'string' ? err.url : '';
+
+      // Ignore cancelled / aborted requests (e.g. rapid pan/zoom or style switch)
+      if (errName === 'AbortError' || /\babort(ed)?\b/i.test(errMessage)) {
         return;
       }
-      const status = evt?.error?.status;
-      if (typeof status === 'number' && status >= 500) {
+
+      // Non-fatal tile / source errors should never trigger the offline fallback
+      if (evt?.tile || evt?.sourceId) {
+        return;
+      }
+
+      // Only trigger fallback on failures of the style JSON request itself
+      const activeStyleUrl = currentStyleUrlRef.current;
+      const isStyleJsonUrl =
+        Boolean(
+          errUrl &&
+            (errUrl === activeStyleUrl || errUrl.startsWith(`${activeStyleUrl}?`))
+        ) || errMessage.includes(activeStyleUrl);
+
+      const isPreStyleNetworkFailure = !styleLoadedRef.current && !errUrl;
+
+      if (isStyleJsonUrl || isPreStyleNetworkFailure) {
         reportFatalError();
       }
     };
@@ -441,7 +500,7 @@ const LiveStreetMap: React.FC<LiveStreetMapProps> = ({
     }
 
     return () => {
-      window.clearTimeout(styleTimer);
+      clearLoadTimer();
       window.cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
       intersectionObserver?.disconnect();
@@ -456,7 +515,7 @@ const LiveStreetMap: React.FC<LiveStreetMapProps> = ({
       map.remove();
       mapRef.current = null;
     };
-  }, [fitToStops, reportFatalError, syncRouteLayers]);
+  }, [clearLoadTimer, fitToStops, reportFatalError, syncRouteLayers]);
 
   // Switch OpenFreeMap Light / Dark style cleanly when theme toggles
   useEffect(() => {
@@ -470,13 +529,23 @@ const LiveStreetMap: React.FC<LiveStreetMapProps> = ({
     switchingStyleRef.current = true;
     styleLoadedRef.current = false;
     setStyleReady(false);
+    clearLoadTimer();
+
+    loadTimerRef.current = window.setTimeout(() => {
+      loadTimerRef.current = null;
+      if (!styleLoadedRef.current) {
+        reportFatalError(
+          `Map style switch failed to load within ${INITIAL_STYLE_TIMEOUT_MS}ms for style ${nextStyleUrl}`
+        );
+      }
+    }, INITIAL_STYLE_TIMEOUT_MS);
 
     try {
       map.setStyle(nextStyleUrl);
-    } catch {
-      reportFatalError();
+    } catch (err) {
+      reportFatalError(err);
     }
-  }, [resolvedTheme, reportFatalError]);
+  }, [clearLoadTimer, resolvedTheme, reportFatalError]);
 
   // Keep GeoJSON route polylines synchronized whenever stops/days/theme update
   useEffect(() => {
