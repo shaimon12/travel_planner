@@ -246,40 +246,45 @@ def test_guest_trip_claiming_and_isolation(client, temp_db_session):
     still_a = db.query(Trip).filter(Trip.id == guest_trip.id).first()
     assert str(still_a.user_id) == user_a_id
 
-    # User B cannot view, chat with, or delete User A's trip
+    # User B cannot view, patch, or delete User A's trip
     headers_b = {"Authorization": f"Bearer {token_b}"}
     assert client.get(f"/api/trips/{guest_trip.id}", headers=headers_b).status_code == 404
     assert (
-        client.post(
-            f"/api/trips/{guest_trip.id}/chat",
-            json={"content": "hello"},
+        client.patch(
+            f"/api/trips/{guest_trip.id}",
+            json={"title": "Hijacked Title"},
             headers=headers_b,
         ).status_code
         == 404
     )
     assert client.delete(f"/api/trips/{guest_trip.id}", headers=headers_b).status_code == 404
 
-    # User A sees the trip in GET /api/trips and gets 503 on chat stub
+    # User A sees the trip in GET /api/trips; obsolete /chat endpoint is removed (404)
     headers_a = {"Authorization": f"Bearer {token_a}"}
     list_a = client.get("/api/trips", headers=headers_a)
     assert list_a.status_code == 200
     assert len(list_a.json()) == 1
     assert list_a.json()[0]["id"] == str(guest_trip.id)
 
-    chat_stub = client.post(
+    removed_chat = client.post(
         f"/api/trips/{guest_trip.id}/chat",
         json={"content": "swap day 2"},
         headers=headers_a,
     )
-    assert chat_stub.status_code == 503
+    assert removed_chat.status_code == 404
 
-    # POST /api/trips stub returns 503
-    create_stub = client.post(
+    # POST /api/trips with an unseeded destination (0 POIs) returns 400 cleanly
+    no_pois_resp = client.post(
         "/api/trips",
-        json={"destination_slug": "paris-fr", "title": "New Trip"},
+        json={
+            "destination_slug": "paris-fr",
+            "start_date": "2026-07-01",
+            "end_date": "2026-07-03",
+            "title": "New Trip",
+        },
         headers=headers_a,
     )
-    assert create_stub.status_code == 503
+    assert no_pois_resp.status_code == 400
 
     # Malformed UUID returns 404 cleanly
     assert client.get("/api/trips/not-a-uuid", headers=headers_a).status_code == 404
